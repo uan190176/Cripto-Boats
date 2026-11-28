@@ -24,6 +24,7 @@ INITIAL_EQUITY = 50_000.
 HOLD, LONG, SHORT = 0, 1, 2
 STRIDE = 4
 SEED = 42
+MODEL_VARIANTS = (('current', 0), ('large', 1), ('large-balanced', 1))
 
 
 @dataclass(frozen=True)
@@ -130,11 +131,18 @@ def build_examples(features, bars, stride):
     return windows, direction, large, end_indices + 1
 
 
-def train_and_predict(train, val, test, mode):
+def balanced_focal_alpha(labels):
+    counts = np.bincount(labels, minlength=3)
+    if counts.size != 3 or (counts == 0).any():
+        raise ValueError('Balanced focal loss requires all three training classes')
+    # Give each class equal total base weight and keep the mean sample weight at 0.5.
+    return (.5 * len(labels) / (3 * counts)).tolist()
+
+
+def predict_lstm(train, val, test, mode, alpha):
     import tensorflow as tf
     from keras_tuner import HyperParameters
     from models import LSTMHyperModel
-    from trainer import fit_random_forest
 
     tf.keras.backend.clear_session()
     tf.keras.utils.set_random_seed(SEED)
@@ -143,11 +151,10 @@ def train_and_predict(train, val, test, mode):
     for name, value in settings.items():
         hp.Fixed(name, value)
     lstm = LSTMHyperModel().build(hp)
-    if mode == 'large':
-        # Keep the architecture and training budget. Only the label/output task changes.
+    if mode != 'current':
         lstm.pop()
         lstm.add(tf.keras.layers.Dense(3, activation='softmax'))
-        lstm.compile(optimizer='adam', loss=tf.keras.losses.CategoricalFocalCrossentropy(alpha=[.5] * 3, gamma=2),
+        lstm.compile(optimizer='adam', loss=tf.keras.losses.CategoricalFocalCrossentropy(alpha=alpha, gamma=2),
                      metrics=['accuracy'])
         y_train, y_val = np.eye(3)[train[1]], np.eye(3)[val[1]]
     else:
@@ -155,22 +162,17 @@ def train_and_predict(train, val, test, mode):
     lstm.fit(train[0], y_train, validation_data=(val[0], y_val), epochs=10, batch_size=128, verbose=0,
              callbacks=[tf.keras.callbacks.EarlyStopping(monitor='val_accuracy', mode='max', patience=5,
                                                          restore_best_weights=True)])
-    rf, scaler = fit_random_forest(train)
     out = lstm.predict(test, verbose=0, batch_size=256)
-    forest = rf.predict(scaler.transform(test.reshape(len(test), -1)))
-    if mode == 'large':
-        decision = out.argmax(axis=1)
-    else:
-        decision = (out.ravel() > .5).astype(int)
-        decision = np.where(decision == 1, LONG, SHORT)
-        forest = np.where(forest == 1, LONG, SHORT)
-    return decision, forest
+    if mode == 'current':
+        return np.where(out.ravel() > .5, LONG, SHORT)
+    return out.argmax(axis=1)
 
 
 def run_fold(cache, index):
     import tensorflow as tf
     from sklearn.preprocessing import StandardScaler
     from data_utils import prepare_data
+    from trainer import fit_random_forest
 
     tf.config.threading.set_intra_op_parallelism_threads(3)
     tf.config.threading.set_inter_op_parallelism_threads(1)
@@ -200,10 +202,21 @@ def run_fold(cache, index):
         labels.append([np.concatenate([part[i] for part in period]) for i in (1, 2)])
     print(f'Fold {index}: test {start.date()} – {cutoffs[-1].date()} UTC; samples {[len(x) for x in features]}', flush=True)
     print('Training class counts', [np.bincount(y).tolist() for y in labels[0]], flush=True)
-    output = dict(date=str(start.date()), n_signals=len(features[2]), trades={}, curves={}, signals={}, models={})
-    for label_index, mode in enumerate(('current', 'large')):
-        lstm, forest = train_and_predict((features[0], labels[0][label_index]),
-                                        (features[1], labels[1][label_index]), features[2], mode)
+    alpha = balanced_focal_alpha(labels[0][1])
+    print('Balanced focal alpha [hold, long, short]', alpha, flush=True)
+    output = dict(date=str(start.date()), n_signals=len(features[2]), trades={}, curves={}, signals={}, models={},
+                  balanced_alpha=alpha)
+    forest_predictions = {}
+    for mode, label_index in MODEL_VARIANTS:
+        train = features[0], labels[0][label_index]
+        val = features[1], labels[1][label_index]
+        lstm = predict_lstm(train, val, features[2], mode, alpha if mode == 'large-balanced' else [.5] * 3)
+        if label_index not in forest_predictions:
+            rf, rf_scaler = fit_random_forest(train)
+            flat = features[2].reshape(len(features[2]), -1)
+            forest = rf.predict(rf_scaler.transform(flat))
+            forest_predictions[label_index] = np.where(forest == 1, LONG, SHORT) if mode == 'current' else forest
+        forest = forest_predictions[label_index]
         predictions = np.where(lstm == forest, lstm, HOLD)
         output['models'][mode] = {name: np.bincount(values, minlength=3).tolist()
                                   for name, values in (('lstm', lstm), ('forest', forest))}
@@ -239,8 +252,9 @@ def merge_folds(cache):
         output[key] = metrics(np.concatenate(pieces), trades)
         print(key, output[key], flush=True)
     for part in parts:
-        output['folds'].append({k: part[k] for k in ('date', 'n_signals', 'signals', 'models')} |
-                               {k: metrics(np.array(part['curves'][k]), part['trades'][k]) for k in ('current-2', 'large-2')})
+        output['folds'].append({k: part[k] for k in ('date', 'n_signals', 'signals', 'models', 'balanced_alpha')} |
+                               {key: metrics(np.array(part['curves'][key]), part['trades'][key])
+                                for key in (f'{mode}-2' for mode, _ in MODEL_VARIANTS)})
     (cache / 'summary.json').write_text(json.dumps(output, indent=2), encoding='utf-8')
 
 
