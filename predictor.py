@@ -1,6 +1,14 @@
 import logging
+from enum import IntEnum
 import numpy as np
 from data_utils import add_technical_indicators
+
+
+class Signal(IntEnum):
+    SELL = 0
+    BUY = 1
+    HOLD = 2
+
 
 def predict_signal_ensemble(df,
                             lstm_model,
@@ -23,12 +31,11 @@ def predict_signal_ensemble(df,
         X_input_lstm = data_scaled[-time_steps:]
         X_input_lstm = np.expand_dims(X_input_lstm, axis=0)
         lstm_pred = lstm_model.predict(X_input_lstm)[0][0]
-        lstm_signal = 1 if lstm_pred > 0.5 else 0
+        lstm_signal = Signal.BUY if lstm_pred > 0.5 else Signal.SELL
         X_input_rf = data_scaled[-time_steps:].flatten().reshape(1, -1)
         X_input_rf_scaled = rf_scaler.transform(X_input_rf)
-        rf_pred = rf_model.predict(X_input_rf_scaled)[0]
-        final_signal = int(lstm_signal) + int(rf_pred)
-        return 1 if final_signal >= 2 else 0
+        rf_signal = Signal(rf_model.predict(X_input_rf_scaled)[0])
+        return lstm_signal if lstm_signal == rf_signal else Signal.HOLD
     except Exception as e:
         logging.error(f"Error in signal prediction: {e}")
         return None

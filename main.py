@@ -8,7 +8,7 @@ from logging_config import *
 from fetcher import fetch_markets, get_top_symbols, fetch_min_amounts, get_data_async
 from model_loader import load_lstm_model_func, load_random_forest_model_func
 from trainer import train_lstm_model, train_random_forest_model_wrapper
-from predictor import predict_signal_ensemble
+from predictor import Signal, predict_signal_ensemble
 from trade_manager import get_real_balance, manage_position
 
 if sys.platform.startswith('win'):
@@ -60,7 +60,7 @@ async def main(dry_run=False, symbol=None):
                         logging.warning("Failed to get USDT balance. Retrying in 5 seconds.")
                         await asyncio.sleep(5)
                         continue
-                signals = 0
+                analyzed = 0
                 for symbol in top_symbols:
                     try:
                         df = await get_data_async(async_exchange, symbol, timeframe='15m')
@@ -68,18 +68,20 @@ async def main(dry_run=False, symbol=None):
                             signal = predict_signal_ensemble(df, lstm_model, lstm_scaler,
                                                              rf_model, rf_scaler)
                             if signal is not None:
-                                signals += 1
+                                analyzed += 1
                                 if dry_run:
-                                    logging.info("Dry run: %s signal=%s", symbol, signal)
-                                else:
+                                    logging.info("Dry run: %s signal=%s", symbol, signal.name.lower())
+                                elif signal in (Signal.BUY, Signal.SELL):
                                     await manage_position(async_exchange, symbol, signal,
                                                           usdt_balance, min_amounts, lstm_model,
                                                           lstm_scaler, rf_model, rf_scaler)
+                                else:
+                                    logging.info("Skipping %s: models disagree", symbol)
                     except Exception as e:
                         logging.error(f"Error processing signal for {symbol}: {e}")
                 if dry_run:
-                    logging.info("Dry run: signals produced for %d/%d markets", signals, len(top_symbols))
-                    return int(signals != len(top_symbols))
+                    logging.info("Dry run: analyzed %d/%d markets", analyzed, len(top_symbols))
+                    return int(analyzed != len(top_symbols))
                 await asyncio.sleep(60)
 
         return await trade_signals()

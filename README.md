@@ -115,7 +115,7 @@ python -m pip install -r requirements.txt
 python main.py --dry-run --symbol BTC/USDT:USDT
 ```
 
-`--dry-run` reads public Bybit market data, prints the ensemble signal and exits after one scan. It uses no API credentials and does not request balances or send orders. Without `--symbol`, the scan uses the usual market selection.
+`--dry-run` reads public Bybit market data, prints `buy`, `sell` or `hold` and exits after one scan. It uses no API credentials and does not request balances or send orders. Without `--symbol`, the scan uses the usual market selection. Both models must agree on `buy` or `sell` for a trade. When they disagree, `hold` skips the order.
 
 When the Random Forest model or scaler is missing, the bot trains and saves the pair in the working directory. It reuses the bundled LSTM if it loads successfully. The training set comes from the selected markets, so a single-symbol check produces a Random Forest trained on that symbol. To keep the check's artifacts separate, copy `lstm_trading_model.h5` and `lstm_scaler.pkl` to a scratch directory and run `main.py` by its absolute path from there.
 
