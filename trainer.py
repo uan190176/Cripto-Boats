@@ -1,124 +1,136 @@
 import asyncio
-import numpy as np
-import joblib
 import logging
+import os
 from pathlib import Path
-from sklearn.preprocessing import StandardScaler
-from sklearn.utils import class_weight
-from sklearn.model_selection import train_test_split
+from tempfile import TemporaryDirectory
+
 from imblearn.over_sampling import SMOTE
+import joblib
 from keras_tuner import RandomSearch
+import numpy as np
+import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import classification_report, accuracy_score
-from data_utils import prepare_data
-from models import LSTMHyperModel
-import tensorflow as tf
+from sklearn.metrics import accuracy_score, balanced_accuracy_score
+from sklearn.preprocessing import StandardScaler
+from tensorflow.keras.callbacks import EarlyStopping
+
+from data_utils import FEATURE_COLUMNS, TIME_STEPS, consecutive_candles, prepare_data
 from fetcher import get_data_async
+from model_loader import MODEL_DIR, LSTM_FILE, BUNDLE_FILE, READY_FILE
+from models import LSTMHyperModel
 
-async def train_lstm_model(exchange, symbols, runtime_dir=Path('.')):
-    X_list = []
-    y_list = []
-    for symbol in symbols:
-        df = await get_data_async(exchange, symbol)
-        if df is not None:
-            data = prepare_data(df)
-            if len(data) < 61:
-                continue
-            scaler = StandardScaler()
-            data_scaled = scaler.fit_transform(data)
-            X, y = [], []
-            for i in range(60, len(data_scaled) - 1):
-                X.append(data_scaled[i - 60:i])
-                y.append(1 if df['close'].iloc[i + 1] > df['close'].iloc[i] else 0)
-            if len(X) > 0:
-                X_list.append(np.array(X))
-                y_list.append(np.array(y))
-    if not X_list:
-        logging.error("Failed to collect data for LSTM training")
-        return None, None
-    X_all = np.concatenate(X_list)
-    y_all = np.concatenate(y_list)
-    split = int(0.8 * len(X_all))
-    X_train, X_test = X_all[:split], X_all[split:]
-    y_train, y_test = y_all[:split], y_all[split:]
-    class_weights_dict = class_weight.compute_class_weight(
-        'balanced', classes=np.unique(y_train), y=y_train)
-    class_weights = {
-        i: class_weights_dict[i]
-        for i in range(len(class_weights_dict))
-    }
-    hypermodel = LSTMHyperModel()
-    tuner = RandomSearch(hypermodel,
-                         objective='val_accuracy',
-                         max_trials=7,
-                         executions_per_trial=2,
-                         directory=str(runtime_dir / 'lstm_tuning'),
+
+def build_windows(frame):
+    values = frame.to_numpy(dtype=np.float32)
+    if len(values) <= TIME_STEPS:
+        return np.empty((0, TIME_STEPS, len(FEATURE_COLUMNS)), dtype=np.float32), np.empty(0, dtype=np.int32)
+    # Each sample includes one extra candle for its label, never as an input.
+    windows = np.lib.stride_tricks.sliding_window_view(values, TIME_STEPS + 1, axis=0).swapaxes(1, 2)
+    contiguous = np.lib.stride_tricks.sliding_window_view(consecutive_candles(frame.index), TIME_STEPS).all(axis=1)
+    valid = contiguous & np.isfinite(windows).all(axis=(1, 2))
+    windows = windows[valid]
+    close = frame['close'].to_numpy(dtype=np.float64)
+    labels = close[TIME_STEPS:] > close[TIME_STEPS - 1:-1]
+    return windows[:, :-1], labels[valid].astype(np.int32)
+
+
+def split_by_time(frames):
+    timestamps = pd.DatetimeIndex(sorted(set().union(*(frame.index for frame in frames))))
+    if len(timestamps) < 3:
+        raise ValueError("Insufficient history for a chronological split")
+    validation_start = timestamps[len(timestamps) * 3 // 5]
+    test_start = timestamps[len(timestamps) * 4 // 5]
+    train = [frame.loc[frame.index < validation_start] for frame in frames]
+    validation = [frame.loc[(frame.index >= validation_start) & (frame.index < test_start)] for frame in frames]
+    test = [frame.loc[frame.index >= test_start] for frame in frames]
+    logging.info("Chronological split (UTC): validation starts %s, final test starts %s", validation_start, test_start)
+    return train, validation, test
+
+
+def prepare_training_data(frames):
+    periods = split_by_time(frames)
+    splits = []
+    for name, period in zip(('train', 'validation', 'test'), periods):
+        pairs = [build_windows(frame) for frame in period]
+        X = np.concatenate([windows for windows, _ in pairs])
+        y = np.concatenate([labels for _, labels in pairs])
+        if np.unique(y).size != 2:
+            raise ValueError(f"The {name} period needs consecutive history and examples of both classes")
+        splits.append((X, y))
+    rows = pd.concat(periods[0]).to_numpy(dtype=np.float32)
+    scaler = StandardScaler().fit(rows[np.isfinite(rows).all(axis=1)])
+    scaled = []
+    for X, y in splits:
+        X_scaled = scaler.transform(X.reshape(-1, X.shape[-1])).reshape(X.shape)
+        scaled.append((X_scaled, y))
+    return scaled, scaler
+
+
+def fit_lstm(train, validation, tuning_dir):
+    X_train, y_train = train
+    X_validation, y_validation = validation
+    tuner = RandomSearch(LSTMHyperModel(), objective='val_accuracy', max_trials=7,
+                         executions_per_trial=2, directory=str(tuning_dir),
                          project_name='trading_bot')
-    tuner.search(X_train,
-                 y_train,
-                 epochs=10,
-                 validation_data=(X_test, y_test),
-                 class_weight=class_weights,
-                 callbacks=[
-                     tf.keras.callbacks.EarlyStopping(monitor='val_loss',
-                                                      patience=5,
-                                                      restore_best_weights=True)
-                 ])
-    best_model = tuner.get_best_models(num_models=1)[0]
-    best_model.save(runtime_dir / 'lstm_trading_model.h5')
-    scaler = StandardScaler()
-    scaler.fit(X_train.reshape(-1, X_train.shape[2]))
-    joblib.dump(scaler, runtime_dir / 'lstm_scaler.pkl')
-    logging.info("LSTM model trained and saved")
-    return best_model, scaler
+    tuner.search(X_train, y_train, epochs=10, validation_data=(X_validation, y_validation),
+                 callbacks=[EarlyStopping(monitor='val_loss', patience=5, restore_best_weights=True)],
+                 verbose=0)
+    return tuner.get_best_models(num_models=1)[0]
 
-def train_rf_sync(X, y, runtime_dir=Path('.')):
-    smote = SMOTE(random_state=42)
-    X_res, y_res = smote.fit_resample(X, y)
-    scaler = StandardScaler()
-    X_res_scaled = scaler.fit_transform(X_res)
-    X_train_split, X_val_split, y_train_split, y_val_split = train_test_split(
-        X_res_scaled, y_res, test_size=0.2, random_state=42)
-    rf = RandomForestClassifier(n_estimators=100,
-                                class_weight='balanced',
-                                random_state=42)
-    rf.fit(X_train_split, y_train_split)
-    y_pred = rf.predict(X_val_split)
-    accuracy = accuracy_score(y_val_split, y_pred)
-    logging.info(f"Random Forest Validation Accuracy: {accuracy:.2f}")
-    logging.debug(classification_report(y_val_split, y_pred))
-    joblib.dump(rf, runtime_dir / 'random_forest_model.pkl')
-    joblib.dump(scaler, runtime_dir / 'random_forest_scaler.pkl')
-    logging.info("Random Forest model trained and saved")
-    return rf, scaler
 
-async def train_random_forest_model(X_train, y_train, runtime_dir=Path('.')):
-    return await asyncio.to_thread(train_rf_sync, X_train, y_train, runtime_dir)
+def fit_random_forest(train):
+    X, y = train
+    flat = X.reshape(len(X), -1)
+    scaler = StandardScaler().fit(flat)
+    scaled = scaler.transform(flat)
+    minority_count = np.bincount(y, minlength=2).min()
+    if minority_count >= 2:
+        smote = SMOTE(random_state=42, k_neighbors=min(5, minority_count - 1))
+        scaled, y = smote.fit_resample(scaled, y)
+    else:
+        logging.warning("Skipping SMOTE because the training minority class has fewer than two samples")
+    model = RandomForestClassifier(n_estimators=100, class_weight='balanced', random_state=42)
+    model.fit(scaled, y)
+    return model, scaler
 
-async def train_random_forest_model_wrapper(top_symbols, exchange, lstm_scaler, runtime_dir=Path('.')):
-    X_combined = []
-    y_combined = []
-    for symbol in top_symbols:
-        df = await get_data_async(exchange, symbol)
-        if df is not None:
-            data = prepare_data(df)
-            if len(data) < 61:
-                continue
-            data_scaled = lstm_scaler.transform(data)
-            X, y = [], []
-            for i in range(60, len(data_scaled) - 1):
-                X.append(data_scaled[i - 60:i].flatten())
-                y.append(1 if df['close'].iloc[i + 1] > df['close'].iloc[i] else 0)
-            if len(X) > 0:
-                X_combined.extend(X)
-                y_combined.extend(y)
-    if X_combined and y_combined:
-        X_all = np.array(X_combined)
-        y_all = np.array(y_combined)
-        X_train_rf, X_val_rf, y_train_rf, y_val_rf = train_test_split(
-            X_all, y_all, test_size=0.2, random_state=42)
-        rf_model, rf_scaler = await train_random_forest_model(
-            X_train_rf, y_train_rf, runtime_dir)
-        return rf_model, rf_scaler
-    logging.error("Failed to collect data for Random Forest training")
-    return None, None
+
+def log_test_metrics(name, labels, predictions):
+    logging.info("%s final test (%d windows): accuracy=%.3f, balanced accuracy=%.3f",
+                 name, len(labels), accuracy_score(labels, predictions),
+                 balanced_accuracy_score(labels, predictions))
+
+
+def fit_and_save_models(frames, runtime_dir):
+    (train, validation, test), lstm_scaler = prepare_training_data(frames)
+    logging.info("Training windows: %d train, %d validation, %d final test",
+                 len(train[1]), len(validation[1]), len(test[1]))
+    with TemporaryDirectory(prefix='.models-training-', dir=runtime_dir) as stage_path:
+        stage = Path(stage_path)
+        lstm = fit_lstm(train, validation, stage / 'tuning')
+        rf, rf_scaler = fit_random_forest(train)
+        X_test, y_test = test
+        log_test_metrics('LSTM', y_test, (lstm.predict(X_test, verbose=0).ravel() > 0.5).astype(int))
+        log_test_metrics('Random Forest', y_test, rf.predict(rf_scaler.transform(X_test.reshape(len(X_test), -1))))
+        lstm.save(stage / LSTM_FILE)
+        joblib.dump((lstm_scaler, rf, rf_scaler), stage / BUNDLE_FILE)
+        (stage / READY_FILE).touch()
+        destination = runtime_dir / MODEL_DIR
+        destination.mkdir(exist_ok=True)
+        # Loaders ignore incomplete model sets if publishing is interrupted.
+        (destination / READY_FILE).unlink(missing_ok=True)
+        for filename in (LSTM_FILE, BUNDLE_FILE, READY_FILE):
+            os.replace(stage / filename, destination / filename)
+    return lstm, lstm_scaler, rf, rf_scaler
+
+
+async def train_models(exchange, symbols, runtime_dir=Path('.')):
+    frames = []
+    for symbol in symbols:
+        candles = await get_data_async(exchange, symbol)
+        if candles is not None:
+            features = prepare_data(candles)
+            if not features.empty:
+                frames.append(features)
+    if not frames:
+        raise ValueError("No usable closed candles for model training")
+    return await asyncio.to_thread(fit_and_save_models, frames, runtime_dir)

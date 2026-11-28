@@ -11,6 +11,8 @@ config-private.json
 .venv/
 .bybit-testnet/
 .bybit-demo/
+.models-v2/
+.models-training-*/
 __pycache__/
 *.log
 trades_log.json

@@ -4,14 +4,13 @@ import asyncio
 import ccxt.async_support as ccxt_async
 import logging
 from pathlib import Path
-from shutil import copyfile
 from urllib.parse import urlsplit
 from config import load_exchange_config, load_exit_percentages, load_trailing_stop_percentage
 from logging_config import configure_logging
 from exit_journal import reconcile_closed_positions
 from fetcher import fetch_markets, get_top_symbols, fetch_min_amounts, get_data_async
-from model_loader import load_lstm_model_func, load_random_forest_model_func
-from trainer import train_lstm_model, train_random_forest_model_wrapper
+from model_loader import load_models
+from trainer import train_models
 from predictor import Signal, predict_signal_ensemble
 from trade_manager import get_real_balance, manage_position
 from trade_report import print_trade_report
@@ -24,16 +23,6 @@ def runtime_directory(*, testnet=False, demo=False):
     return Path.cwd() / name
 
 
-def prepare_runtime(runtime_dir):
-    runtime_dir.mkdir(exist_ok=True)
-    models = ('lstm_trading_model.h5', 'lstm_scaler.pkl')
-    source_dir = Path(__file__).resolve().parent
-    if all((source_dir / name).is_file() for name in models) and not any(
-            (runtime_dir / name).exists() for name in models):
-        for name in models:
-            copyfile(source_dir / name, runtime_dir / name)
-
-
 async def main(dry_run=False, symbol=None, *, testnet=False, demo=False):
     try:
         config = load_exchange_config(testnet=testnet, demo=demo, dry_run=dry_run)
@@ -41,8 +30,7 @@ async def main(dry_run=False, symbol=None, *, testnet=False, demo=False):
             stop_loss_pct, take_profit_pct = load_exit_percentages()
             trailing_stop_pct = load_trailing_stop_percentage()
         runtime_dir = runtime_directory(testnet=testnet, demo=demo)
-        if testnet or demo:
-            prepare_runtime(runtime_dir)
+        runtime_dir.mkdir(exist_ok=True)
         configure_logging(runtime_dir)
     except (ValueError, OSError) as e:
         logging.error("Cannot start bot: %s", e)
@@ -80,20 +68,10 @@ async def main(dry_run=False, symbol=None, *, testnet=False, demo=False):
             raise RuntimeError("No eligible Bybit markets found")
         if not dry_run:
             min_amounts = await fetch_min_amounts(async_exchange, top_symbols, markets)
-        lstm_model, lstm_scaler = await asyncio.to_thread(load_lstm_model_func, runtime_dir)
-        rf_model, rf_scaler = await asyncio.to_thread(load_random_forest_model_func, runtime_dir)
-        if lstm_model is None or lstm_scaler is None:
-            lstm_model, lstm_scaler = await train_lstm_model(async_exchange, top_symbols, runtime_dir)
-            if lstm_model is None or lstm_scaler is None:
-                raise RuntimeError("Failed to load or train LSTM")
-            # A new LSTM scaler changes the features consumed by Random Forest.
-            rf_model = None
-        if rf_model is None or rf_scaler is None:
-            rf_model, rf_scaler = await train_random_forest_model_wrapper(
-                top_symbols, async_exchange, lstm_scaler, runtime_dir
-            )
-            if rf_model is None or rf_scaler is None:
-                raise RuntimeError("Failed to load or train Random Forest")
+        models = await asyncio.to_thread(load_models, runtime_dir)
+        if models is None:
+            models = await train_models(async_exchange, top_symbols, runtime_dir)
+        lstm_model, lstm_scaler, rf_model, rf_scaler = models
 
         async def trade_signals():
             while True:

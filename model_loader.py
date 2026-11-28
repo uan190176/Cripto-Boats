@@ -1,35 +1,27 @@
 import logging
 from pathlib import Path
-from tensorflow.keras.models import load_model
+
 import joblib
-from models import FocalLoss
+from tensorflow.keras.models import load_model
 
-def load_lstm_model_func(runtime_dir=Path('.')):
-    model_path = runtime_dir / 'lstm_trading_model.h5'
-    scaler_path = runtime_dir / 'lstm_scaler.pkl'
-    if model_path.exists() and scaler_path.exists():
-        try:
-            model = load_model(model_path,
-                               custom_objects={'FocalLoss': FocalLoss},
-                               compile=False)
-            scaler = joblib.load(scaler_path)
-            return model, scaler
-        except Exception as e:
-            logging.error(f"Error loading LSTM model or scaler: {e}")
-            return None, None
-    logging.warning("LSTM model or scaler files not found.")
-    return None, None
 
-def load_random_forest_model_func(runtime_dir=Path('.')):
-    model_path = runtime_dir / 'random_forest_model.pkl'
-    scaler_path = runtime_dir / 'random_forest_scaler.pkl'
-    if model_path.exists() and scaler_path.exists():
-        try:
-            model = joblib.load(model_path)
-            scaler = joblib.load(scaler_path)
-            return model, scaler
-        except Exception as e:
-            logging.error(f"Error loading Random Forest model or scaler: {e}")
-            return None, None
-    logging.warning("Random Forest model or scaler files not found.")
-    return None, None
+MODEL_DIR = '.models-v2'
+LSTM_FILE = 'lstm.keras'
+BUNDLE_FILE = 'scalers-and-random-forest.joblib'
+READY_FILE = 'ready'
+
+
+def load_models(runtime_dir=Path('.')):
+    directory = runtime_dir / MODEL_DIR
+    if not (directory / READY_FILE).is_file():
+        logging.info("No complete version 2 model set; training is required")
+        return None
+    try:
+        lstm = load_model(directory / LSTM_FILE, compile=False)
+        lstm_scaler, rf, rf_scaler = joblib.load(directory / BUNDLE_FILE)
+        if any(component is None for component in (lstm, lstm_scaler, rf, rf_scaler)):
+            raise ValueError("Incomplete model set")
+        return lstm, lstm_scaler, rf, rf_scaler
+    except Exception as e:
+        logging.warning("Could not load version 2 model set: %s", e)
+        return None

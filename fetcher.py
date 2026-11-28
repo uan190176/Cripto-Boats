@@ -1,10 +1,6 @@
 import asyncio
-import ccxt.async_support as ccxt_async
 import pandas as pd
 import logging
-from typing import List
-from data_utils import prepare_data
-from config import exchange_config
 
 async def fetch_markets(exchange):
     return await exchange.load_markets()
@@ -37,14 +33,17 @@ async def fetch_min_amounts(exchange, top_symbols, markets):
 
 async def get_data_async(exchange, symbol, timeframe='15m', limit=500):
     try:
+        snapshot_ms = exchange.milliseconds()
+        interval_ms = exchange.parse_timeframe(timeframe) * 1000
         ohlcv = await exchange.fetch_ohlcv(symbol,
                                            timeframe=timeframe,
                                            limit=limit)
         df = pd.DataFrame(
             ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
-        df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
-        df.set_index('timestamp', inplace=True)
-        return df
+        df = df.loc[df['timestamp'] + interval_ms <= snapshot_ms].copy()
+        df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms', utc=True)
+        df = df.drop_duplicates('timestamp', keep='last').set_index('timestamp').sort_index()
+        return df if not df.empty else None
     except Exception as e:
         logging.error(f"Error fetching data for {symbol}: {e}")
         return None

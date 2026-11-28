@@ -117,7 +117,9 @@ python main.py --dry-run --symbol BTC/USDT:USDT
 
 `--dry-run` reads public Bybit market data, prints `buy`, `sell` or `hold` and exits after one scan. It uses no API credentials and does not request balances or send orders. Without `--symbol`, the scan uses the usual market selection. Both models must agree on `buy` or `sell` for a trade. When they disagree, `hold` skips the order.
 
-When the Random Forest model or scaler is missing, the bot trains and saves the pair in the working directory. It reuses the bundled LSTM if it loads successfully. The training set comes from the selected markets, so a single-symbol check produces a Random Forest trained on that symbol. To keep the check's artifacts separate, copy `lstm_trading_model.h5` and `lstm_scaler.pkl` to a scratch directory and run `main.py` by its absolute path from there.
+The first run trains both models and saves a compatible set under `.models-v2/` in the current environment's runtime directory. The old model files shipped in this repository cannot be used with the new preprocessing and labels. Training uses the selected markets, so run a single-market smoke test from a separate working directory if you plan to use different markets afterward.
+
+Training uses closed 15-minute candles. The input is 60 consecutive candles and the label is whether the next candle closes above the last input candle. Roughly 60% of the time range is used for fitting, 20% for LSTM tuning and 20% for the final evaluation. Input windows cannot cross these time boundaries. Both scalers and SMOTE use the training period only. The final report logs accuracy and balanced accuracy on the later test period for each model.
 
 Running `python main.py` without `--dry-run` selects the trading mode.
 
@@ -150,7 +152,7 @@ BYBIT_STOP_LOSS_PCT=1.5 BYBIT_TAKE_PROFIT_PCT=3 BYBIT_TRAILING_STOP_PCT=1.5 \
 
 This command loops on one market. Wait for an agreed model signal and an entry fill, then check the position on the Testnet site for the two fixed exits and the trailing stop. The test balance must allow the bot's usual 0.3% order budget to meet the contract minimum. To observe each exit trigger, use a separate test position for each exit, since an exit can close the full position. Stop the bot if you want to prevent further entries while checking a position. Stopping the process leaves exchange orders and positions in place.
 
-Testnet uses `api-testnet.bybit.com` and keeps models, logs and trade records under `.bybit-testnet/` in the working directory. The first run may train a Testnet Random Forest. With neither `--testnet` nor `--demo`, the client uses Mainnet. [Bybit API environments](https://bybit-exchange.github.io/docs/v5/guide#authentication)
+Testnet uses `api-testnet.bybit.com` and keeps models, logs and trade records under `.bybit-testnet/` in the working directory. The first run may train both models. With neither `--testnet` nor `--demo`, the client uses Mainnet. [Bybit API environments](https://bybit-exchange.github.io/docs/v5/guide#authentication)
 
 ### Verify orders in Bybit Demo Trading
 
