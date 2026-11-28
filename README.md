@@ -142,10 +142,9 @@ pip install numpy pandas tensorflow scikit-learn ta ccxt matplotlib
 
 3. **Configure the exchange for trading mode.** Set `BYBIT_API_KEY` and `BYBIT_API_SECRET` in the environment of the bot process. The bot does not read `.env` files directly. The dry run needs neither variable.
 
-4. **Configure Risk Parameters:**
-In `main.py`, adjust trading parameters:
+4. **Configure order sizing in `trade_manager.py`.**
 ```python
-risk_percentage = 0.3  # Risk per trade (0.3%)
+risk_percentage = 0.3  # Order budget as a percentage of free USDT
 TRADE_COOLDOWN = 60   # Seconds between trades
 ```
 
@@ -176,7 +175,7 @@ OHLCV Data → Technical Indicators → LSTM + RF → Position Management
 
 ### Risk Management
 - Position sizing based on account balance
-- Maximum risk per trade: 0.3%
+- The default order budget is 0.3% of free USDT. If the size falls below the market minimum, the bot skips the order.
 - Trade cooldown period: 60 seconds
 - Automatic error recovery
 - Multiple validation layers
@@ -201,7 +200,7 @@ python main.py
 
 3. Configure Risk Parameters:
 - Adjust position sizes in `calculate_position_size()`
-- Modify risk percentage (default: 0.3%)
+- Modify the order budget percentage (default: 0.3%)
 - Set custom stop-loss levels
 
 ⚠️ **Remember**: Past performance does not guarantee future results. Always trade responsibly and within your risk tolerance.

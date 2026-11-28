@@ -26,22 +26,24 @@ async def calculate_position_size(exchange,
                                   risk_percentage=0.3,
                                   min_amount=0):
     try:
+        if usdt_balance <= 0:
+            return None
         ticker = await exchange.fetch_ticker(symbol)
         current_price = ticker.get('last', None)
-        if current_price is None or not isinstance(current_price, (int, float)):
+        if not isinstance(current_price, (int, float)) or current_price <= 0:
             logging.error(f"Current price for {symbol} is missing")
             return None
-        risk_amount = usdt_balance * risk_percentage
-        position_size = risk_amount / current_price
+        order_budget = usdt_balance * (risk_percentage / 100)
+        position_size = order_budget / current_price
         position_size = float(exchange.amount_to_precision(symbol, position_size))
+        if position_size <= 0 or position_size < min_amount:
+            logging.info("Skipping %s: size %s does not satisfy the minimum %s",
+                         symbol, position_size, min_amount)
+            return None
         logging.info(
-            f"Calculated position size for {symbol}: {position_size} contracts (Risk Amount: {risk_amount} USDT)"
+            "Calculated position size for %s: %s (order budget: %s USDT)",
+            symbol, position_size, order_budget
         )
-        if position_size < min_amount:
-            logging.warning(
-                f"Position size {position_size} < min_amount {min_amount} for {symbol}. Setting to min_amount."
-            )
-            position_size = min_amount
         return position_size
     except Exception as e:
         logging.error(f"Error calculating position size for {symbol}: {e}")
@@ -63,12 +65,12 @@ async def manage_position(exchange, symbol, signal, usdt_balance, min_amounts,
         if current_time - last_time < TRADE_COOLDOWN:
             return
     try:
+        min_amount = min_amounts.get(symbol)
         position_size = await calculate_position_size(exchange,
                                                        symbol,
                                                        usdt_balance,
-                                                       min_amount=min_amounts.get(
-                                                           symbol, 0.1))
-        if position_size is None or position_size < min_amounts.get(symbol, 0.1):
+                                                       min_amount=0.1 if min_amount is None else min_amount)
+        if position_size is None:
             return
         ticker = await exchange.fetch_ticker(symbol)
         price = ticker.get('last', None)
