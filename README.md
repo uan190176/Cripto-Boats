@@ -253,6 +253,12 @@ python main.py
 
 During trading, the bot checks Bybit history for exits from positions whose entry order IDs are in the journal. An exit record includes the reason (`stop_loss`, `take_profit`, `trailing_stop`, `manual` or `unknown`), the execution price and closed amount, and Bybit's reported closed PnL in USDT. Partial closes are recorded per completed exit order. Use `position_closed` to tell whether the entire tracked position has closed. Older entry records without an order ID are skipped. Demo and Testnet use their own journals.
 
+### Closed trade report
+
+Run `python main.py --demo --report` for Demo Trading, `python main.py --testnet --report` for Testnet, or `python main.py --report` for Mainnet. Run from the directory that holds the corresponding journal. The command reads local data without API keys or network requests.
+
+Each fully closed position counts as one trade. The report sums the USDT PnL of all its partial exits, counts wins and losses by that total, and groups trades by the reason of the final exit. Breakeven trades count in the win-rate denominator. Positions still open and closures missing from the local journal are excluded.
+
 3. Configure Risk Parameters:
 - Adjust position sizes in `calculate_position_size()`
 - Modify the order budget percentage (default: 0.3%)

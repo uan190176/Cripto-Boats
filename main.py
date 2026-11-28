@@ -14,22 +14,24 @@ from model_loader import load_lstm_model_func, load_random_forest_model_func
 from trainer import train_lstm_model, train_random_forest_model_wrapper
 from predictor import Signal, predict_signal_ensemble
 from trade_manager import get_real_balance, manage_position
+from trade_report import print_trade_report
 
 if sys.platform.startswith('win'):
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
-def prepare_runtime(runtime_name):
-    runtime_dir = Path.cwd()
-    if runtime_name:
-        runtime_dir /= runtime_name
-        runtime_dir.mkdir(exist_ok=True)
-        models = ('lstm_trading_model.h5', 'lstm_scaler.pkl')
-        source_dir = Path(__file__).resolve().parent
-        if all((source_dir / name).is_file() for name in models) and not any(
-                (runtime_dir / name).exists() for name in models):
-            for name in models:
-                copyfile(source_dir / name, runtime_dir / name)
-    return runtime_dir
+def runtime_directory(*, testnet=False, demo=False):
+    name = '.bybit-testnet' if testnet else '.bybit-demo' if demo else '.'
+    return Path.cwd() / name
+
+
+def prepare_runtime(runtime_dir):
+    runtime_dir.mkdir(exist_ok=True)
+    models = ('lstm_trading_model.h5', 'lstm_scaler.pkl')
+    source_dir = Path(__file__).resolve().parent
+    if all((source_dir / name).is_file() for name in models) and not any(
+            (runtime_dir / name).exists() for name in models):
+        for name in models:
+            copyfile(source_dir / name, runtime_dir / name)
 
 
 async def main(dry_run=False, symbol=None, *, testnet=False, demo=False):
@@ -38,8 +40,9 @@ async def main(dry_run=False, symbol=None, *, testnet=False, demo=False):
         if not dry_run:
             stop_loss_pct, take_profit_pct = load_exit_percentages()
             trailing_stop_pct = load_trailing_stop_percentage()
-        runtime_name = '.bybit-testnet' if testnet else '.bybit-demo' if demo else None
-        runtime_dir = prepare_runtime(runtime_name)
+        runtime_dir = runtime_directory(testnet=testnet, demo=demo)
+        if testnet or demo:
+            prepare_runtime(runtime_dir)
         configure_logging(runtime_dir)
     except (ValueError, OSError) as e:
         logging.error("Cannot start bot: %s", e)
@@ -140,12 +143,19 @@ async def main(dry_run=False, symbol=None, *, testnet=False, demo=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument('--dry-run', action='store_true', help='Run one scan using public data only')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--dry-run', action='store_true', help='Run one scan using public data only')
+    modes.add_argument('--report', action='store_true', help='Report closed trades from the local journal')
     environments = parser.add_mutually_exclusive_group()
     environments.add_argument('--testnet', action='store_true', help='Use Bybit Testnet instead of Mainnet')
     environments.add_argument('--demo', action='store_true', help='Use Bybit Demo Trading instead of Mainnet')
     parser.add_argument('--symbol', help='Scan only this CCXT symbol in dry-run, Testnet, or Demo Trading mode')
     args = parser.parse_args()
+    if args.report:
+        if args.symbol:
+            parser.error('--symbol cannot be used with --report')
+        journal = runtime_directory(testnet=args.testnet, demo=args.demo) / 'trades_log.json'
+        sys.exit(print_trade_report(journal))
     if args.symbol and not (args.dry_run or args.testnet or args.demo):
         parser.error('--symbol requires --dry-run, --testnet, or --demo')
     sys.exit(asyncio.run(main(dry_run=args.dry_run, symbol=args.symbol, testnet=args.testnet, demo=args.demo)))
