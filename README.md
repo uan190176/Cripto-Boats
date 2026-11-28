@@ -176,6 +176,7 @@ OHLCV Data → Technical Indicators → LSTM + RF → Position Management
 ### Risk Management
 - Position sizing based on account balance
 - The default order budget is 0.3% of free USDT. If the size falls below the market minimum, the bot skips the order.
+- Before submitting an order, the bot checks Bybit for an open position in the same market. It skips the signal if a long or short is open or if the position check fails.
 - Trade cooldown period: 60 seconds
 - Automatic error recovery
 - Multiple validation layers

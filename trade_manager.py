@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import math
 import time
 import aiofiles
 from fetcher import get_data_async
@@ -56,6 +57,23 @@ async def log_trade(trade):
     except Exception as e:
         logging.error(f"Error logging trade: {e}")
 
+async def has_open_position(exchange, symbol):
+    positions = await exchange.fetch_positions([symbol])
+    if not isinstance(positions, list):
+        raise ValueError("Expected a list of positions")
+    for position in positions:
+        position_symbol = position.get('symbol')
+        if not position_symbol:
+            raise ValueError("Position has no symbol")
+        if position_symbol != symbol:
+            continue
+        contracts = float(position['contracts'])
+        if not math.isfinite(contracts):
+            raise ValueError("Position size is not finite")
+        if contracts != 0:
+            return True
+    return False
+
 async def manage_position(exchange, symbol, signal, usdt_balance, min_amounts,
                          lstm_model, lstm_scaler, rf_model, rf_scaler):
     TRADE_COOLDOWN = 60
@@ -84,6 +102,13 @@ async def manage_position(exchange, symbol, signal, usdt_balance, min_amounts,
             return
         df = await get_data_async(exchange, symbol, timeframe='15m', limit=100)
         if df is None:
+            return
+        try:
+            if await has_open_position(exchange, symbol):
+                logging.info("Skipping %s: an open position already exists", symbol)
+                return
+        except Exception as e:
+            logging.warning("Skipping %s: could not verify open positions: %s", symbol, e)
             return
         signal_pred = signal
         if signal_pred == 1:
