@@ -6,7 +6,7 @@ from data_utils import FEATURE_COLUMNS, TIME_STEPS
 
 def compile_lstm(model):
     model.compile(optimizer='adam',
-                  loss=BinaryFocalCrossentropy(apply_class_balancing=True, alpha=0.25, gamma=2),
+                  loss=BinaryFocalCrossentropy(apply_class_balancing=True, alpha=0.5, gamma=2),
                   metrics=['accuracy'])
     return model
 

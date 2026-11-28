@@ -5,7 +5,7 @@ import joblib
 from tensorflow.keras.models import load_model
 
 
-MODEL_DIR = '.models-v2'
+MODEL_DIR = '.models-v3'
 LSTM_FILE = 'lstm.keras'
 BUNDLE_FILE = 'scalers-and-random-forest.joblib'
 READY_FILE = 'ready'
@@ -14,7 +14,7 @@ READY_FILE = 'ready'
 def load_models(runtime_dir=Path('.')):
     directory = runtime_dir / MODEL_DIR
     if not (directory / READY_FILE).is_file():
-        logging.info("No complete version 2 model set; training is required")
+        logging.info("No complete model set in %s; training is required", MODEL_DIR)
         return None
     try:
         lstm = load_model(directory / LSTM_FILE, compile=False)
@@ -23,5 +23,5 @@ def load_models(runtime_dir=Path('.')):
             raise ValueError("Incomplete model set")
         return lstm, lstm_scaler, rf, rf_scaler
     except Exception as e:
-        logging.warning("Could not load version 2 model set: %s", e)
+        logging.warning("Could not load model set from %s: %s", MODEL_DIR, e)
         return None

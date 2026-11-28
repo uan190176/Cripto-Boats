@@ -117,7 +117,7 @@ python main.py --dry-run --symbol BTC/USDT:USDT
 
 `--dry-run` reads public Bybit market data, prints `buy`, `sell` or `hold` and exits after one scan. It uses no API credentials and does not request balances or send orders. Without `--symbol`, the scan uses the usual market selection. Both models must agree on `buy` or `sell` for a trade. When they disagree, `hold` skips the order.
 
-The first run trains both models and saves a compatible set under `.models-v2/` in the current environment's runtime directory. The old model files shipped in this repository cannot be used with the new preprocessing and labels. Training uses the selected markets, so run a single-market smoke test from a separate working directory if you plan to use different markets afterward.
+The first run trains both models and saves a compatible set under `.models-v3/` in the current environment's runtime directory. The new LSTM uses equal focal-loss class weights (`alpha=0.5`); the old model sets are not loaded. Training uses the selected markets, so run a single-market smoke test from a separate working directory if you plan to use different markets afterward.
 
 Training uses closed 15-minute candles. The input is 60 consecutive candles and the label is whether the next candle closes above the last input candle. Roughly 60% of the time range is used for fitting, 20% for LSTM tuning and 20% for the final evaluation. Input windows cannot cross these time boundaries. Both scalers and SMOTE use the training period only. The final report logs accuracy and balanced accuracy on the later test period for each model.
 

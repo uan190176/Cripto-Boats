@@ -12,6 +12,7 @@ config-private.json
 .bybit-testnet/
 .bybit-demo/
 .models-v2/
+.models-v3/
 .models-training-*/
 __pycache__/
 *.log
