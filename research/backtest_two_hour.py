@@ -6,13 +6,14 @@ Optional --fold 1, 2 or 3 runs a single fixed fold. No order endpoints are used.
 import argparse
 from collections import Counter
 from dataclasses import dataclass
+from itertools import product
 import json
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from research.bybit_history import SYMBOLS, TEST_START, load_symbol
+from research.bybit_history import SYMBOLS, TEST_START, VALIDATION_DAYS, load_first_validation_funding, load_symbol
 
 HORIZON = 8
 TARGET = .008
@@ -25,6 +26,9 @@ HOLD, LONG, SHORT = 0, 1, 2
 STRIDE = 4
 SEED = 42
 MODEL_VARIANTS = (('current', 0), ('large', 1), ('large-balanced', 1))
+FILTERED = 'large-confidence'
+CONFIDENCE_GRID = (0., .35, .40, .45, .50, .55, .60, .65, .70)
+MIN_VALIDATION_TRADES = 25
 
 
 @dataclass(frozen=True)
@@ -139,7 +143,7 @@ def balanced_focal_alpha(labels):
     return (.5 * len(labels) / (3 * counts)).tolist()
 
 
-def predict_lstm(train, val, test, mode, alpha):
+def fit_lstm(train, val, mode, alpha):
     import tensorflow as tf
     from keras_tuner import HyperParameters
     from models import LSTMHyperModel
@@ -162,10 +166,52 @@ def predict_lstm(train, val, test, mode, alpha):
     lstm.fit(train[0], y_train, validation_data=(val[0], y_val), epochs=10, batch_size=128, verbose=0,
              callbacks=[tf.keras.callbacks.EarlyStopping(monitor='val_accuracy', mode='max', patience=5,
                                                          restore_best_weights=True)])
-    out = lstm.predict(test, verbose=0, batch_size=256)
-    if mode == 'current':
-        return np.where(out.ravel() > .5, LONG, SHORT)
-    return out.argmax(axis=1)
+    return lstm
+
+
+def pack_signals(period, predictions):
+    signals = {}
+    start = 0
+    for symbol, examples in zip(SYMBOLS, period):
+        entries = examples[3]
+        signals[symbol] = list(zip(entries, predictions[start:start + len(entries)]))
+        start += len(entries)
+    assert start == len(predictions)
+    return signals
+
+
+def confidence_signals(lstm, forest, thresholds):
+    left, right = lstm.argmax(axis=1), forest.argmax(axis=1)
+    allowed = (left == right) & (lstm.max(axis=1) >= thresholds[0]) & (forest.max(axis=1) >= thresholds[1])
+    return np.where(allowed, left, HOLD)
+
+
+def select_confidence_thresholds(prices, funding, period, lstm, forest):
+    candidates = []
+    for thresholds in product(CONFIDENCE_GRID, repeat=2):
+        predictions = confidence_signals(lstm, forest, thresholds)
+        curve, trades = simulate(prices, funding, pack_signals(period, predictions), BASE_SLIPPAGE)
+        report = metrics(curve, trades)
+        if thresholds == (0., 0.):
+            unfiltered = report
+        if report['trade_count'] >= MIN_VALIDATION_TRADES:
+            rank = (report['pnl'], -report['drawdown_usdt'], report['trade_count'])
+            candidates.append((rank, thresholds, report))
+    if not candidates:
+        raise ValueError('No confidence threshold pair met the minimum validation trade count')
+    _, thresholds, report = max(candidates, key=lambda candidate: candidate[0])
+    return dict(thresholds=thresholds, filtered=report, unfiltered=unfiltered, eligible_pairs=len(candidates))
+
+
+def score_signals(output, mode, period, predictions, prices, funding):
+    signals = pack_signals(period, predictions)
+    output['signals'][mode] = np.bincount(predictions, minlength=3).tolist()
+    for bps in (0, 2, 5):
+        key = f'{mode}-{bps}'
+        curve, trades = simulate(prices, funding, signals, bps / 10000)
+        output['curves'][key] = curve.tolist()
+        output['trades'][key] = trades
+        print(key, metrics(curve, trades), flush=True)
 
 
 def run_fold(cache, index):
@@ -178,13 +224,16 @@ def run_fold(cache, index):
     tf.config.threading.set_inter_op_parallelism_threads(1)
     day = pd.Timedelta(days=1)
     start = TEST_START + (index - 1) * 14 * day
-    cutoffs = [start - 49 * day, start - 7 * day, start, start + 14 * day]
+    cutoffs = [start - (42 + VALIDATION_DAYS) * day, start - VALIDATION_DAYS * day, start, start + 14 * day]
     periods = [[], [], []]
+    validation_period = []
     train_rows = []
-    prices, funding = {}, {}
+    validation_prices, prices, funding = {}, {}, {}
     for symbol in SYMBOLS:
         bars, rates = load_symbol(symbol, cache / 'data')
         features = prepare_data(bars.loc[bars.index < cutoffs[-1]])
+        if index == 1:
+            rates = pd.concat([load_first_validation_funding(symbol, cache / 'data'), rates])
         funding[symbol] = rates
         for i, (a, b) in enumerate(zip(cutoffs, cutoffs[1:])):
             part = features.loc[(features.index >= a) & (features.index < b)]
@@ -193,7 +242,13 @@ def run_fold(cache, index):
                 train_rows.append(part.to_numpy(dtype=np.float32))
             if i == 2:
                 prices[symbol] = raw
-            periods[i].append(build_examples(part, raw, STRIDE if i < 2 else 1))
+            if i == 1:
+                validation_prices[symbol] = raw
+                examples = build_examples(part, raw, 1)
+                validation_period.append(examples)
+                periods[i].append(tuple(values[::STRIDE] for values in examples))
+            else:
+                periods[i].append(build_examples(part, raw, STRIDE if i == 0 else 1))
     scaler = StandardScaler().fit(np.concatenate(train_rows))
     features, labels = [], []
     for period in periods:
@@ -206,35 +261,39 @@ def run_fold(cache, index):
     print('Balanced focal alpha [hold, long, short]', alpha, flush=True)
     output = dict(date=str(start.date()), n_signals=len(features[2]), trades={}, curves={}, signals={}, models={},
                   balanced_alpha=alpha)
-    forest_predictions = {}
+    forests = {}
     for mode, label_index in MODEL_VARIANTS:
         train = features[0], labels[0][label_index]
         val = features[1], labels[1][label_index]
-        lstm = predict_lstm(train, val, features[2], mode, alpha if mode == 'large-balanced' else [.5] * 3)
-        if label_index not in forest_predictions:
+        lstm_model = fit_lstm(train, val, mode, alpha if mode == 'large-balanced' else [.5] * 3)
+        lstm_probs = lstm_model.predict(features[2], verbose=0, batch_size=256)
+        if label_index not in forests:
             rf, rf_scaler = fit_random_forest(train)
             flat = features[2].reshape(len(features[2]), -1)
-            forest = rf.predict(rf_scaler.transform(flat))
-            forest_predictions[label_index] = np.where(forest == 1, LONG, SHORT) if mode == 'current' else forest
-        forest = forest_predictions[label_index]
+            forests[label_index] = rf, rf_scaler, rf.predict_proba(rf_scaler.transform(flat))
+        rf, rf_scaler, forest_probs = forests[label_index]
+        forest = rf.classes_[forest_probs.argmax(axis=1)]
+        if mode == 'current':
+            lstm = np.where(lstm_probs.ravel() > .5, LONG, SHORT)
+            forest = np.where(forest == 1, LONG, SHORT)
+        else:
+            lstm = lstm_probs.argmax(axis=1)
         predictions = np.where(lstm == forest, lstm, HOLD)
         output['models'][mode] = {name: np.bincount(values, minlength=3).tolist()
                                   for name, values in (('lstm', lstm), ('forest', forest))}
         print(mode, 'individual class counts [hold, long, short]', output['models'][mode], flush=True)
-        signals = {}
-        start_at = 0
-        for symbol, examples in zip(SYMBOLS, periods[2]):
-            entries = examples[3]
-            signals[symbol] = list(zip(entries, predictions[start_at:start_at + len(entries)]))
-            start_at += len(entries)
-        assert start_at == len(predictions)
-        output['signals'][mode] = np.bincount(predictions, minlength=3).tolist()
-        for bps in (0, 2, 5):
-            key = f'{mode}-{bps}'
-            curve, trades = simulate(prices, funding, signals, bps / 10000)
-            output['curves'][key] = curve.tolist()
-            output['trades'][key] = trades
-            print(key, metrics(curve, trades), flush=True)
+        score_signals(output, mode, periods[2], predictions, prices, funding)
+        if mode == 'large-balanced':
+            X = np.concatenate([part[0] for part in validation_period])
+            X = scaler.transform(X.reshape(-1, X.shape[-1])).reshape(X.shape)
+            lstm_val = lstm_model.predict(X, verbose=0, batch_size=256)
+            forest_val = rf.predict_proba(rf_scaler.transform(X.reshape(len(X), -1)))
+            output['confidence'] = select_confidence_thresholds(
+                validation_prices, funding, validation_period, lstm_val, forest_val)
+            thresholds = output['confidence']['thresholds']
+            print('Validation-selected confidence thresholds [LSTM, RF]', thresholds, flush=True)
+            filtered = confidence_signals(lstm_probs, forest_probs, thresholds)
+            score_signals(output, FILTERED, periods[2], filtered, prices, funding)
     (cache / f'fold-{index}.json').write_text(json.dumps(output), encoding='utf-8')
 
 
@@ -252,9 +311,10 @@ def merge_folds(cache):
         output[key] = metrics(np.concatenate(pieces), trades)
         print(key, output[key], flush=True)
     for part in parts:
-        output['folds'].append({k: part[k] for k in ('date', 'n_signals', 'signals', 'models', 'balanced_alpha')} |
+        base_cases = [mode for mode, _ in MODEL_VARIANTS] + [FILTERED]
+        output['folds'].append({k: part[k] for k in ('date', 'n_signals', 'signals', 'models', 'balanced_alpha', 'confidence')} |
                                {key: metrics(np.array(part['curves'][key]), part['trades'][key])
-                                for key in (f'{mode}-2' for mode, _ in MODEL_VARIANTS)})
+                                for key in (f'{mode}-2' for mode in base_cases)})
     (cache / 'summary.json').write_text(json.dumps(output, indent=2), encoding='utf-8')
 
 

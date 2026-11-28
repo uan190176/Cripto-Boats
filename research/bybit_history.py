@@ -11,6 +11,7 @@ BAR_MS = 15 * 60 * 1000
 DAY_MS = 96 * BAR_MS
 START = pd.Timestamp('2026-07-15', tz='UTC')
 TEST_START = pd.Timestamp('2026-09-03', tz='UTC')
+VALIDATION_DAYS = 7
 END = pd.Timestamp('2026-10-15', tz='UTC')
 COLUMNS = ('open', 'high', 'low', 'close', 'volume')
 
@@ -28,6 +29,14 @@ def market_data(endpoint, **params):
     return data['result']['list']
 
 
+def fetch_funding(symbol, start, end):
+    rows = market_data('funding/history', category='linear', symbol=symbol,
+                       startTime=start, endTime=end - 1, limit=200)
+    if not rows or len(rows) == 200:
+        raise ValueError(f"Missing or truncated funding history for {symbol}")
+    return sorted((int(row['fundingRateTimestamp']), float(row['fundingRate'])) for row in rows)
+
+
 def fetch_symbol(symbol):
     start, end = map(milliseconds, (START, END))
     bars = []
@@ -38,11 +47,7 @@ def fetch_symbol(symbol):
     funding = []
     for low in range(milliseconds(TEST_START), end, 7 * DAY_MS):
         high = min(low + 7 * DAY_MS, end)
-        rows = market_data('funding/history', category='linear', symbol=symbol,
-                           startTime=low, endTime=high - 1, limit=200)
-        if not rows or len(rows) == 200:
-            raise ValueError(f"Missing or truncated funding history for {symbol}")
-        funding.extend((int(row['fundingRateTimestamp']), float(row['fundingRate'])) for row in rows)
+        funding.extend(fetch_funding(symbol, low, high))
     return {'bars': sorted(bars, key=lambda row: int(row[0])), 'funding': sorted(funding)}
 
 
@@ -62,6 +67,20 @@ def load_symbol(symbol, cache):
     if not len(funding) or len(funding) != len(raw['funding']) or not funding.index.isin(prices.index).all():
         raise ValueError(f"Duplicate or missing funding timestamps for {symbol}")
     return prices, funding
+
+
+def load_first_validation_funding(symbol, cache):
+    start = milliseconds(TEST_START - pd.Timedelta(days=VALIDATION_DAYS))
+    end = milliseconds(TEST_START)
+    path = cache / f'{symbol}-validation-funding.json'
+    rows = json.loads(path.read_text(encoding='utf-8')) if path.exists() else fetch_funding(symbol, start, end)
+    timestamps = [row[0] for row in rows]
+    if not rows or timestamps != sorted(set(timestamps)) or any(
+            ts < start or ts >= end or ts % BAR_MS for ts in timestamps):
+        raise ValueError(f"Invalid validation funding history for {symbol}")
+    if not path.exists():
+        path.write_text(json.dumps(rows), encoding='utf-8')
+    return pd.Series([row[1] for row in rows], index=pd.to_datetime(timestamps, unit='ms', utc=True))
 
 
 if __name__ == '__main__':
