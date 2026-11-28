@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Интерактивная лаборатория Cripto-Boats: свечное окно, признаки, метка и расчёт ошибки LSTM.">
+  <meta name="theme-color" content="#0e1318">
+  <title>Лаборатория моделей · Cripto‑Boats</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="snapshot.js" defer></script>
+  <script src="lab.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell top-inner">
+      <a class="brand" href="./"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span> Cripto<span>‑Boats</span></a>
+      <a class="top-link" href="#calculation">Как считается ошибка <span aria-hidden="true">↘</span></a>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="intro">
+      <p class="eyebrow"><span class="dot"></span> ЛАБОРАТОРИЯ МОДЕЛЕЙ</p>
+      <h1>Как модель читает рынок</h1>
+      <p class="lede">Передвиньте окно из 60 свечей. Посмотрите, что видят LSTM и Random Forest, и какая свеча даёт правильный ответ.</p>
+    </section>
+
+    <section class="panel workspace" aria-labelledby="workspace-title">
+      <div class="workspace-head">
+        <div>
+          <p class="eyebrow panel-kicker">АРХИВ BYBIT DEMO <span>·</span> 15 МИНУТ</p>
+          <h2 id="workspace-title">Окно обучения</h2>
+        </div>
+        <div class="switchers">
+          <fieldset><legend>Инструмент</legend><div class="segmented" id="assets"></div></fieldset>
+          <fieldset><legend>Период</legend><div class="segmented" id="stages"></div></fieldset>
+        </div>
+      </div>
+      <div class="workspace-body">
+        <div class="chart-col">
+          <div class="chart-head"><strong id="instrument">BTCUSDT</strong><ul class="legend"><li><i class="swatch input"></i>Вход · 60 свечей</li><li><i class="swatch target"></i>Следующая свеча</li><li><label class="overlay"><input type="checkbox" id="ema"> EMA (20)</label></li></ul></div>
+          <div class="chart-wrap" id="chart-wrap">
+            <canvas id="chart" aria-describedby="chart-summary" aria-label="Свечной график и границы входного окна" role="img"></canvas>
+            <div id="tooltip" class="tooltip" hidden></div>
+          </div>
+          <p id="chart-summary" class="sr-only"></p>
+          <div class="scrubber">
+            <div class="buttons">
+              <button type="button" id="prev" aria-label="Назад на одну свечу" title="Назад на одну свечу">‹</button>
+              <button type="button" id="play" aria-label="Воспроизвести" title="Воспроизвести">▶</button>
+              <button type="button" id="next" aria-label="Вперёд на одну свечу" title="Вперёд на одну свечу">›</button>
+            </div>
+            <div class="range-box">
+              <label for="position" class="sr-only">Положение окна по истории</label>
+              <input id="position" type="range" min="59" max="160" value="98">
+              <div><span id="window-date">—</span><output id="window-index" for="position"></output></div>
+            </div>
+          </div>
+        </div>
+        <aside class="inspector" aria-label="Разбор выбранного окна">
+          <div class="inspector-section">
+            <p class="eyebrow">ПРАВИЛЬНЫЙ ОТВЕТ</p>
+            <div class="label-line"><strong id="actual-label">—</strong><span class="pill" id="actual-tag">—</span></div>
+            <dl class="price-pair"><div><dt>Закрытие №60</dt><dd id="last-close">—</dd></div><div><dt>Следующее закрытие</dt><dd id="next-close">—</dd></div></dl>
+            <p class="subtle" id="price-change"></p>
+          </div>
+          <div class="inspector-section">
+            <p class="eyebrow">ПРОГНОЗ НА ЭТОМ ОКНЕ</p>
+            <dl class="predictions"><div><dt>LSTM <span>оценка роста</span></dt><dd id="lstm">—</dd></div><div><dt>Random Forest</dt><dd id="rf">—</dd></div></dl>
+            <div class="ensemble"><span>Ансамбль</span><strong id="ensemble">—</strong></div>
+          </div>
+          <p class="sample-note" id="stage-note"></p>
+        </aside>
+      </div>
+    </section>
+
+    <section class="details" id="calculation" aria-labelledby="details-title">
+      <div class="details-header"><div><p class="eyebrow">ОТ СВЕЧИ К ПРОГНОЗУ</p><h2 id="details-title">Что именно считает модель</h2></div></div>
+      <div class="details-grid">
+        <article class="panel detail-card">
+          <h3>Признаки и масштабирование</h3>
+          <p class="subtle">Значения для свечи №60. Таких строк в одном окне — 60. Scaler вычитает среднее из тренировочной выборки и делит результат на стандартное отклонение.</p>
+          <table><thead><tr><th scope="col">Признак</th><th scope="col">Исходное</th><th scope="col">После scaler</th></tr></thead><tbody id="feature-rows"></tbody></table>
+          <details><summary>Показать остальные 14 признаков</summary><table><thead><tr><th scope="col">Признак</th><th scope="col">Исходное</th><th scope="col">После scaler</th></tr></thead><tbody id="extra-features"></tbody></table></details>
+          <div class="shape-row"><div><b>60 × 18</b><span>LSTM читает последовательность</span></div><div><b>1080</b><span>Random Forest получает вектор</span></div></div>
+        </article>
+        <article class="panel detail-card">
+          <h3>Как LSTM считает ошибку</h3>
+          <p class="subtle">Измените оценку роста, чтобы увидеть, как focal loss реагирует на ошибку. Вес сети здесь не меняется.</p>
+          <div class="loss-score"><div><span>Правильная метка</span><strong id="loss-label">—</strong></div><div><span>Focal loss</span><strong id="loss-value">—</strong></div></div>
+          <label class="loss-control" for="probability">Оценка роста <output id="probability-value" for="probability">—</output></label>
+          <input id="probability" type="range" min="0.01" max="0.99" step="0.001" value="0.50">
+          <canvas id="loss-chart" aria-label="Кривая focal loss от оценки роста. Текущее значение указано над графиком." role="img"></canvas>
+          <div class="formula"><code>−αₜ × (1 − pₜ)² × ln(pₜ)</code><span id="loss-inputs"></span></div>
+          <p class="subtle">При обучении Adam использует градиент этой ошибки, чтобы обновить веса LSTM. Random Forest строит деревья по размеченным окнам и усредняет их оценки классов.</p>
+          <div class="split" aria-label="Разделение истории: 60 процентов обучение, 20 подбор, 20 проверка" id="split"><span>60% · обучение</span><span>20% · подбор</span><span>20% · проверка</span></div>
+        </article>
+      </div>
+    </section>
+  </main>
+  <footer class="shell footer"><span>Свечи и сохранённые прогнозы из сравнения моделей · октябрь–ноябрь 2026</span><a href="https://github.com/uan190176/Cripto-Boats/blob/main/docs/PROJECT_DOCUMENTATION_RU.md#112-подготовка-данных-и-качество-модели">Документация проекта ↗</a></footer>
+</body>
+</html>
