@@ -27,7 +27,10 @@ STRIDE = 4
 SEED = 42
 MODEL_VARIANTS = (('current', 0), ('large', 1), ('large-balanced', 1))
 FILTERED = 'large-confidence'
+ATR_FILTERED = 'large-atr'
+COMBINED = 'large-confidence-atr'
 CONFIDENCE_GRID = (0., .35, .40, .45, .50, .55, .60, .65, .70)
+ATR_PCT_GRID = (0., .15, .20, .25, .30, .35, .40, .50, .60, .75, 1.)
 MIN_VALIDATION_TRADES = 25
 
 
@@ -186,21 +189,43 @@ def confidence_signals(lstm, forest, thresholds):
     return np.where(allowed, left, HOLD)
 
 
-def select_confidence_thresholds(prices, funding, period, lstm, forest):
+def select_validation_filter(prices, funding, period, variants):
+    unfiltered = None
     candidates = []
-    for thresholds in product(CONFIDENCE_GRID, repeat=2):
-        predictions = confidence_signals(lstm, forest, thresholds)
+    for threshold, predictions in variants:
         curve, trades = simulate(prices, funding, pack_signals(period, predictions), BASE_SLIPPAGE)
         report = metrics(curve, trades)
-        if thresholds == (0., 0.):
+        if unfiltered is None:
             unfiltered = report
         if report['trade_count'] >= MIN_VALIDATION_TRADES:
             rank = (report['pnl'], -report['drawdown_usdt'], report['trade_count'])
-            candidates.append((rank, thresholds, report))
+            candidates.append((rank, threshold, report))
     if not candidates:
-        raise ValueError('No confidence threshold pair met the minimum validation trade count')
-    _, thresholds, report = max(candidates, key=lambda candidate: candidate[0])
-    return dict(thresholds=thresholds, filtered=report, unfiltered=unfiltered, eligible_pairs=len(candidates))
+        raise ValueError('No threshold met the minimum validation trade count')
+    _, threshold, report = max(candidates, key=lambda candidate: candidate[0])
+    return threshold, report, unfiltered, len(candidates)
+
+
+def select_confidence_thresholds(prices, funding, period, lstm, forest):
+    variants = ((thresholds, confidence_signals(lstm, forest, thresholds))
+                for thresholds in product(CONFIDENCE_GRID, repeat=2))
+    thresholds, report, unfiltered, eligible = select_validation_filter(prices, funding, period, variants)
+    return dict(thresholds=thresholds, filtered=report, unfiltered=unfiltered, eligible_pairs=eligible)
+
+
+def prior_atr_pct(features, entries):
+    prior = features.iloc[entries - 1]
+    return 100 * (prior['atr'] / prior['close']).to_numpy()
+
+
+def atr_signals(predictions, atr_pct, minimum):
+    return np.where(atr_pct >= minimum, predictions, HOLD)
+
+
+def select_atr_threshold(prices, funding, period, predictions, atr_pct):
+    variants = ((minimum, atr_signals(predictions, atr_pct, minimum)) for minimum in ATR_PCT_GRID)
+    threshold, report, unfiltered, eligible = select_validation_filter(prices, funding, period, variants)
+    return dict(threshold_pct=threshold, filtered=report, unfiltered=unfiltered, eligible_thresholds=eligible)
 
 
 def score_signals(output, mode, period, predictions, prices, funding):
@@ -227,6 +252,7 @@ def run_fold(cache, index):
     cutoffs = [start - (42 + VALIDATION_DAYS) * day, start - VALIDATION_DAYS * day, start, start + 14 * day]
     periods = [[], [], []]
     validation_period = []
+    validation_atr, test_atr = [], []
     train_rows = []
     validation_prices, prices, funding = {}, {}, {}
     for symbol in SYMBOLS:
@@ -246,9 +272,13 @@ def run_fold(cache, index):
                 validation_prices[symbol] = raw
                 examples = build_examples(part, raw, 1)
                 validation_period.append(examples)
+                validation_atr.append(prior_atr_pct(part, examples[3]))
                 periods[i].append(tuple(values[::STRIDE] for values in examples))
             else:
-                periods[i].append(build_examples(part, raw, STRIDE if i == 0 else 1))
+                examples = build_examples(part, raw, STRIDE if i == 0 else 1)
+                periods[i].append(examples)
+                if i == 2:
+                    test_atr.append(prior_atr_pct(part, examples[3]))
     scaler = StandardScaler().fit(np.concatenate(train_rows))
     features, labels = [], []
     for period in periods:
@@ -294,6 +324,19 @@ def run_fold(cache, index):
             print('Validation-selected confidence thresholds [LSTM, RF]', thresholds, flush=True)
             filtered = confidence_signals(lstm_probs, forest_probs, thresholds)
             score_signals(output, FILTERED, periods[2], filtered, prices, funding)
+            atr_val_pct = np.concatenate(validation_atr)
+            atr_test_pct = np.concatenate(test_atr)
+            output['atr'] = {}
+            for case, val_predictions, test_predictions in (
+                    (ATR_FILTERED, confidence_signals(lstm_val, forest_val, (0., 0.)), predictions),
+                    (COMBINED, confidence_signals(lstm_val, forest_val, thresholds), filtered)):
+                selection = select_atr_threshold(
+                    validation_prices, funding, validation_period, val_predictions, atr_val_pct)
+                output['atr'][case] = selection
+                minimum = selection['threshold_pct']
+                print(case, 'validation-selected minimum ATR (%)', minimum, flush=True)
+                score_signals(output, case, periods[2], atr_signals(test_predictions, atr_test_pct, minimum),
+                              prices, funding)
     (cache / f'fold-{index}.json').write_text(json.dumps(output), encoding='utf-8')
 
 
@@ -310,9 +353,9 @@ def merge_folds(cache):
             pnl += curve[-1]
         output[key] = metrics(np.concatenate(pieces), trades)
         print(key, output[key], flush=True)
+    base_cases = [mode for mode, _ in MODEL_VARIANTS] + [FILTERED, ATR_FILTERED, COMBINED]
     for part in parts:
-        base_cases = [mode for mode, _ in MODEL_VARIANTS] + [FILTERED]
-        output['folds'].append({k: part[k] for k in ('date', 'n_signals', 'signals', 'models', 'balanced_alpha', 'confidence')} |
+        output['folds'].append({k: part[k] for k in ('date', 'n_signals', 'signals', 'models', 'balanced_alpha', 'confidence', 'atr')} |
                                {key: metrics(np.array(part['curves'][key]), part['trades'][key])
                                 for key in (f'{mode}-2' for mode in base_cases)})
     (cache / 'summary.json').write_text(json.dumps(output, indent=2), encoding='utf-8')
