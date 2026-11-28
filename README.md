@@ -104,6 +104,23 @@
 
 ## Installation & Setup 🛠️
 
+### Check startup without placing orders
+
+From the repository root, use Python 3.12 and run:
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python main.py --dry-run --symbol BTC/USDT:USDT
+```
+
+`--dry-run` reads public Bybit market data, prints the ensemble signal and exits after one scan. It uses no API credentials and does not request balances or send orders. Without `--symbol`, the scan uses the usual market selection.
+
+When the Random Forest model or scaler is missing, the bot trains and saves the pair in the working directory. It reuses the bundled LSTM if it loads successfully. The training set comes from the selected markets, so a single-symbol check produces a Random Forest trained on that symbol. To keep the check's artifacts separate, copy `lstm_trading_model.h5` and `lstm_scaler.pkl` to a scratch directory and run `main.py` by its absolute path from there.
+
+Running `python main.py` without `--dry-run` selects the trading mode.
+
 ### Prerequisites
 - Python 3.8+
 - GPU recommended for faster model training

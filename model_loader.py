@@ -8,7 +8,8 @@ def load_lstm_model_func():
     if os.path.exists('lstm_trading_model.h5') and os.path.exists('lstm_scaler.pkl'):
         try:
             model = load_model('lstm_trading_model.h5',
-                               custom_objects={'FocalLoss': FocalLoss})
+                               custom_objects={'FocalLoss': FocalLoss},
+                               compile=False)
             scaler = joblib.load('lstm_scaler.pkl')
             return model, scaler
         except Exception as e:

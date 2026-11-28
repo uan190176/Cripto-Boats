@@ -6,12 +6,12 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.utils import class_weight
 from sklearn.model_selection import train_test_split
 from imblearn.over_sampling import SMOTE
+from keras_tuner import RandomSearch
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import classification_report, accuracy_score
 from data_utils import prepare_data
 from models import LSTMHyperModel
 import tensorflow as tf
-from model_loader import load_lstm_model_func, load_random_forest_model_func
 from fetcher import get_data_async
 
 async def train_lstm_model(exchange, symbols):
@@ -94,7 +94,7 @@ def train_rf_sync(X, y):
 async def train_random_forest_model(X_train, y_train):
     return await asyncio.to_thread(train_rf_sync, X_train, y_train)
 
-async def train_random_forest_model_wrapper(top_symbols, exchange):
+async def train_random_forest_model_wrapper(top_symbols, exchange, lstm_scaler):
     X_combined = []
     y_combined = []
     for symbol in top_symbols:
@@ -103,8 +103,7 @@ async def train_random_forest_model_wrapper(top_symbols, exchange):
             data = prepare_data(df)
             if len(data) < 61:
                 continue
-            scaler = StandardScaler()
-            data_scaled = scaler.fit_transform(data)
+            data_scaled = lstm_scaler.transform(data)
             X, y = [], []
             for i in range(60, len(data_scaled) - 1):
                 X.append(data_scaled[i - 60:i].flatten())
