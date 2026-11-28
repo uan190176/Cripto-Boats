@@ -17,10 +17,10 @@ from trade_manager import get_real_balance, manage_position
 if sys.platform.startswith('win'):
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
-def prepare_runtime(testnet):
+def prepare_runtime(runtime_name):
     runtime_dir = Path.cwd()
-    if testnet:
-        runtime_dir /= '.bybit-testnet'
+    if runtime_name:
+        runtime_dir /= runtime_name
         runtime_dir.mkdir(exist_ok=True)
         models = ('lstm_trading_model.h5', 'lstm_scaler.pkl')
         source_dir = Path(__file__).resolve().parent
@@ -31,13 +31,14 @@ def prepare_runtime(testnet):
     return runtime_dir
 
 
-async def main(dry_run=False, symbol=None, *, testnet=False):
+async def main(dry_run=False, symbol=None, *, testnet=False, demo=False):
     try:
-        config = load_exchange_config(testnet=testnet, dry_run=dry_run)
+        config = load_exchange_config(testnet=testnet, demo=demo, dry_run=dry_run)
         if not dry_run:
             stop_loss_pct, take_profit_pct = load_exit_percentages()
             trailing_stop_pct = load_trailing_stop_percentage()
-        runtime_dir = prepare_runtime(testnet)
+        runtime_name = '.bybit-testnet' if testnet else '.bybit-demo' if demo else None
+        runtime_dir = prepare_runtime(runtime_name)
         configure_logging(runtime_dir)
     except (ValueError, OSError) as e:
         logging.error("Cannot start bot: %s", e)
@@ -46,12 +47,18 @@ async def main(dry_run=False, symbol=None, *, testnet=False):
     try:
         if testnet:
             async_exchange.set_sandbox_mode(True)
+        elif demo:
+            async_exchange.enable_demo_trading(True)
+        mode = 'Testnet' if testnet else 'Demo Trading' if demo else 'Mainnet'
+        if testnet or demo:
+            expected_host = 'api-testnet.bybit.com' if testnet else 'api-demo.bybit.com'
             api_urls = async_exchange.urls['api']
-            if not api_urls or any(
-                    urlsplit(async_exchange.implode_hostname(url)).hostname != 'api-testnet.bybit.com'
-                    for url in api_urls.values()):
-                raise RuntimeError("CCXT did not switch all Bybit API endpoints to Testnet")
-        logging.info("Bybit %s mode (%s)", 'Testnet' if testnet else 'Mainnet',
+            endpoints = (urlsplit(async_exchange.implode_hostname(url)) for url in api_urls.values())
+            if not {'public', 'private'} <= api_urls.keys() or any(
+                    (endpoint.scheme, endpoint.hostname) != ('https', expected_host)
+                    for endpoint in endpoints):
+                raise RuntimeError(f"CCXT did not switch all Bybit API endpoints to {mode}")
+        logging.info("Bybit %s mode (%s)", mode,
                      'public data only' if dry_run else 'trading')
         markets = await fetch_markets(async_exchange)
         excluded_symbols = ['UNFIUSDT', 'TIAUSDT']
@@ -132,9 +139,11 @@ async def main(dry_run=False, symbol=None, *, testnet=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument('--dry-run', action='store_true', help='Run one scan using public data only')
-    parser.add_argument('--testnet', action='store_true', help='Use Bybit Testnet instead of Mainnet')
-    parser.add_argument('--symbol', help='Scan only this CCXT symbol in dry-run or Testnet mode')
+    environments = parser.add_mutually_exclusive_group()
+    environments.add_argument('--testnet', action='store_true', help='Use Bybit Testnet instead of Mainnet')
+    environments.add_argument('--demo', action='store_true', help='Use Bybit Demo Trading instead of Mainnet')
+    parser.add_argument('--symbol', help='Scan only this CCXT symbol in dry-run, Testnet, or Demo Trading mode')
     args = parser.parse_args()
-    if args.symbol and not (args.dry_run or args.testnet):
-        parser.error('--symbol requires --dry-run or --testnet')
-    sys.exit(asyncio.run(main(dry_run=args.dry_run, symbol=args.symbol, testnet=args.testnet)))
+    if args.symbol and not (args.dry_run or args.testnet or args.demo):
+        parser.error('--symbol requires --dry-run, --testnet, or --demo')
+    sys.exit(asyncio.run(main(dry_run=args.dry_run, symbol=args.symbol, testnet=args.testnet, demo=args.demo)))

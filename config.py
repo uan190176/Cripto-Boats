@@ -14,16 +14,21 @@ exchange_config = {
 }
 
 
-def load_exchange_config(*, testnet=False, dry_run=False):
+def load_exchange_config(*, testnet=False, demo=False, dry_run=False):
+    if testnet and demo:
+        raise ValueError("Choose either Testnet or Demo Trading")
     config = dict(exchange_config)
     if dry_run:
         config.pop('apiKey', None)
         config.pop('secret', None)
-    elif testnet:
-        config['apiKey'] = getenv('BYBIT_TESTNET_API_KEY', '').strip()
-        config['secret'] = getenv('BYBIT_TESTNET_API_SECRET', '').strip()
+    elif testnet or demo:
+        prefix = 'BYBIT_TESTNET' if testnet else 'BYBIT_DEMO'
+        key_name = f'{prefix}_API_KEY'
+        secret_name = f'{prefix}_API_SECRET'
+        config['apiKey'] = getenv(key_name, '').strip()
+        config['secret'] = getenv(secret_name, '').strip()
         if not config['apiKey'] or not config['secret']:
-            raise ValueError("Set BYBIT_TESTNET_API_KEY and BYBIT_TESTNET_API_SECRET for Testnet trading")
+            raise ValueError(f"Set {key_name} and {secret_name} for trading in this environment")
     return config
 
 

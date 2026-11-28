@@ -150,7 +150,28 @@ BYBIT_STOP_LOSS_PCT=1.5 BYBIT_TAKE_PROFIT_PCT=3 BYBIT_TRAILING_STOP_PCT=1.5 \
 
 This command loops on one market. Wait for an agreed model signal and an entry fill, then check the position on the Testnet site for the two fixed exits and the trailing stop. The test balance must allow the bot's usual 0.3% order budget to meet the contract minimum. To observe each exit trigger, use a separate test position for each exit, since an exit can close the full position. Stop the bot if you want to prevent further entries while checking a position. Stopping the process leaves exchange orders and positions in place.
 
-Testnet uses `api-testnet.bybit.com` and keeps models, logs and trade records under `.bybit-testnet/` in the working directory. The first run may train a Testnet Random Forest. Without `--testnet`, the client uses the usual Mainnet environment. [Bybit API environments](https://bybit-exchange.github.io/docs/v5/guide#authentication)
+Testnet uses `api-testnet.bybit.com` and keeps models, logs and trade records under `.bybit-testnet/` in the working directory. The first run may train a Testnet Random Forest. With neither `--testnet` nor `--demo`, the client uses Mainnet. [Bybit API environments](https://bybit-exchange.github.io/docs/v5/guide#authentication)
+
+### Verify orders in Bybit Demo Trading
+
+Sign in to your regular Bybit account, switch to **Demo Trading**, then open **API** from the profile menu and create a Demo key with permission to read positions and place derivatives orders. Set `BYBIT_DEMO_API_KEY` and `BYBIT_DEMO_API_SECRET` in the bot process environment. Check that the Demo trading balance has enough simulated USDT for the usual 0.3% order budget to meet the contract minimum. [Bybit Demo Trading API guide](https://bybit-exchange.github.io/docs/v5/demo)
+
+Check public market data without credentials or orders:
+
+```bash
+python main.py --demo --dry-run --symbol BTC/USDT:USDT
+```
+
+Then use your Demo credentials and set the exit percentages. Example settings for a test on one market:
+
+```bash
+BYBIT_STOP_LOSS_PCT=1.5 BYBIT_TAKE_PROFIT_PCT=3 BYBIT_TRAILING_STOP_PCT=1.5 \
+  python main.py --demo --symbol BTC/USDT:USDT
+```
+
+Confirm the startup log shows `Bybit Demo Trading mode (trading)`. The bot waits for both models to agree. After an entry fills, check the position under **Positions** in Demo Trading for SL, TP and the trailing stop. Test each exit on a separate position to observe it trigger. `Ctrl+C` stops new signals from being processed and leaves existing orders and positions on Bybit.
+
+Demo REST requests are restricted to `api-demo.bybit.com`. Models, logs and trade records are stored under `.bybit-demo/`. `--demo` and `--testnet` are mutually exclusive.
 
 ### Prerequisites
 - Python 3.8+
