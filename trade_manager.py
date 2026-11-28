@@ -101,10 +101,14 @@ def attached_exit_params(exchange, symbol, signal, price, stop_loss_pct, take_pr
 async def wait_for_entry_fill(exchange, symbol, order):
     order_id = order.get('id')
     for attempt in range(6):
-        if order.get('status') in ('closed', 'canceled', 'expired', 'rejected'):
-            if not (order.get('filled') or 0) > 0:
+        status = order.get('status')
+        filled = order.get('filled')
+        average = order.get('average')
+        if status in ('closed', 'canceled', 'expired', 'rejected'):
+            if status != 'closed' and filled == 0:
                 return None
-            if order.get('average') and (order.get('info') or {}).get('positionIdx') is not None:
+            if (filled is not None and math.isfinite(filled) and filled > 0
+                    and average is not None and math.isfinite(average) and average > 0):
                 return order
         if not order_id or attempt == 5:
             break
@@ -203,30 +207,28 @@ async def manage_position(exchange, symbol, signal, usdt_balance, min_amounts,
         finally:
             async with lock:
                 last_trade_time[symbol] = current_time
-        if trailing_stop_pct:
-            try:
-                filled_order = await wait_for_entry_fill(exchange, symbol, order)
-                if filled_order is None:
-                    logging.info("No trailing stop for %s: entry order had no fill", symbol)
-                    return
-                order = filled_order
-                await set_trailing_stop(exchange, symbol, signal, order, trailing_stop_pct)
-            except Exception as e:
-                logging.warning("Could not confirm trailing stop for %s (entry %s): %s",
-                                symbol, order.get('id'), e)
-        if order.get('status') != 'closed' and not (order.get('filled') or 0) > 0:
-            logging.error("Entry fill not confirmed for %s (order %s)", symbol, order.get('id'))
+        try:
+            filled_order = await wait_for_entry_fill(exchange, symbol, order)
+        except Exception as e:
+            logging.warning("Could not verify entry for %s (order %s): %s", symbol, order.get('id'), e)
             return
-        if order.get('average') is None:
-            logging.error("Entry fill price unavailable for %s (order %s)", symbol, order.get('id'))
+        if filled_order is None:
+            logging.info("Entry order for %s had no fill (order %s)", symbol, order.get('id'))
             return
         await log_trade({
             'symbol': symbol,
             'action': action,
-            'amount': order.get('filled') or position_size,
-            'price': order['average'],
+            'order_id': filled_order.get('id'),
+            'amount': filled_order['filled'],
+            'price': filled_order['average'],
             'timestamp': current_time,
         }, runtime_dir)
-        logging.info("Entry filled for %s: %s at %s", symbol, action, order['average'])
+        logging.info("Entry filled for %s: %s at %s", symbol, action, filled_order['average'])
+        if trailing_stop_pct:
+            try:
+                await set_trailing_stop(exchange, symbol, signal, filled_order, trailing_stop_pct)
+            except Exception as e:
+                logging.warning("Could not confirm trailing stop for %s (entry %s): %s",
+                                symbol, filled_order.get('id'), e)
     except Exception as e:
         logging.error(f"Error managing position for {symbol}: {e}")
