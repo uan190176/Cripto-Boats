@@ -3,7 +3,7 @@ import sys
 import asyncio
 import ccxt.async_support as ccxt_async
 import logging
-from config import exchange_config, load_exit_percentages
+from config import exchange_config, load_exit_percentages, load_trailing_stop_percentage
 from logging_config import *
 from fetcher import fetch_markets, get_top_symbols, fetch_min_amounts, get_data_async
 from model_loader import load_lstm_model_func, load_random_forest_model_func
@@ -22,6 +22,7 @@ async def main(dry_run=False, symbol=None):
     else:
         try:
             stop_loss_pct, take_profit_pct = load_exit_percentages()
+            trailing_stop_pct = load_trailing_stop_percentage()
         except ValueError as e:
             logging.error("Cannot start trading: %s", e)
             return 1
@@ -81,7 +82,8 @@ async def main(dry_run=False, symbol=None):
                                     await manage_position(async_exchange, symbol, signal,
                                                           usdt_balance, min_amounts,
                                                           stop_loss_pct=stop_loss_pct,
-                                                          take_profit_pct=take_profit_pct)
+                                                          take_profit_pct=take_profit_pct,
+                                                          trailing_stop_pct=trailing_stop_pct)
                                 else:
                                     logging.info("Skipping %s: models disagree", symbol)
                     except Exception as e:

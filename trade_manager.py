@@ -5,6 +5,7 @@ import math
 import time
 from decimal import Decimal
 import aiofiles
+from ccxt import NetworkError, OrderNotFound
 from fetcher import get_data_async
 from predictor import Signal
 
@@ -96,8 +97,65 @@ def attached_exit_params(exchange, symbol, signal, price, stop_loss_pct, take_pr
     }
 
 
+async def wait_for_entry_fill(exchange, symbol, order):
+    order_id = order.get('id')
+    for attempt in range(6):
+        if order.get('status') in ('closed', 'canceled', 'expired', 'rejected'):
+            if not (order.get('filled') or 0) > 0:
+                return None
+            if order.get('average') and (order.get('info') or {}).get('positionIdx') is not None:
+                return order
+        if not order_id or attempt == 5:
+            break
+        if attempt:
+            await asyncio.sleep(1)
+        try:
+            order = await exchange.fetch_order(order_id, symbol, {'acknowledged': True})
+        except (OrderNotFound, NetworkError):
+            continue
+        if order.get('id') != order_id:
+            raise ValueError("Bybit returned a different entry order")
+    raise RuntimeError("Bybit did not confirm the entry fill")
+
+
+async def set_trailing_stop(exchange, symbol, signal, order, percentage):
+    idx = int(order['info']['positionIdx'])
+    side = 'long' if signal == Signal.BUY else 'short'
+    if idx not in (0, 1 if signal == Signal.BUY else 2):
+        raise ValueError("Entry position index does not match the order side")
+    fill_price = Decimal(str(order['average']))
+    if not fill_price.is_finite() or fill_price <= 0:
+        raise ValueError("Invalid entry fill price")
+    distance = exchange.price_to_precision(symbol, format(fill_price * percentage / 100, 'f'))
+    if Decimal(distance) <= 0:
+        raise ValueError("Trailing stop distance rounds to zero")
+    market = exchange.market(symbol)
+    if not (market.get('linear') or market.get('inverse')):
+        raise ValueError("Trailing stop requires a linear or inverse market")
+    for attempt in range(5):
+        if attempt:
+            await asyncio.sleep(1)
+        try:
+            positions = await exchange.fetch_positions([symbol])
+        except NetworkError:
+            continue
+        if any(position.get('symbol') == symbol and position.get('side') == side
+               and (position.get('info') or {}).get('positionIdx') in (idx, str(idx))
+               and (position.get('contracts') or 0) > 0 for position in positions):
+            await exchange.privatePostV5PositionTradingStop({
+                'category': 'linear' if market.get('linear') else 'inverse',
+                'symbol': market['id'],
+                'positionIdx': idx,
+                'tpslMode': 'Full',
+                'trailingStop': distance,
+            })
+            logging.info("Bybit accepted trailing stop for %s at a distance of %s", symbol, distance)
+            return
+    raise RuntimeError("Bybit did not confirm the newly opened position")
+
+
 async def manage_position(exchange, symbol, signal, usdt_balance, min_amounts,
-                          *, stop_loss_pct, take_profit_pct):
+                          *, stop_loss_pct, take_profit_pct, trailing_stop_pct=0):
     if signal not in (Signal.BUY, Signal.SELL):
         return
     TRADE_COOLDOWN = 60
@@ -135,66 +193,38 @@ async def manage_position(exchange, symbol, signal, usdt_balance, min_amounts,
         except Exception as e:
             logging.warning("Skipping %s: could not verify open positions: %s", symbol, e)
             return
-        signal_pred = signal
-        if signal_pred == Signal.BUY:
+        action = 'buy' if signal == Signal.BUY else 'sell'
+        submit_order = (exchange.create_market_buy_order if signal == Signal.BUY
+                        else exchange.create_market_sell_order)
+        try:
+            order = await submit_order(symbol, position_size, params)
+        finally:
+            async with lock:
+                last_trade_time[symbol] = current_time
+        if trailing_stop_pct:
             try:
-                order = await exchange.create_market_buy_order(symbol, position_size, params)
-                if order.get('status') != 'closed' or order.get('average') is None:
-                    logging.error(
-                        f"Order not closed for {symbol}. Order details: {order}")
+                filled_order = await wait_for_entry_fill(exchange, symbol, order)
+                if filled_order is None:
+                    logging.info("No trailing stop for %s: entry order had no fill", symbol)
                     return
-                entry_price = order.get('average', None)
-                if entry_price is None:
-                    entry_price = await fetch_average_price(exchange, symbol)
-                if entry_price is not None:
-                    trade = {
-                        'symbol': symbol,
-                        'action': 'buy',
-                        'amount': position_size,
-                        'price': entry_price,
-                        'timestamp': current_time
-                    }
-                    await log_trade(trade)
-                    logging.info(
-                        f"Opened long position for {symbol} at price {entry_price}")
+                order = filled_order
+                await set_trailing_stop(exchange, symbol, signal, order, trailing_stop_pct)
             except Exception as e:
-                logging.error(f"Error opening long position for {symbol}: {e}")
-        elif signal_pred == Signal.SELL:
-            try:
-                order = await exchange.create_market_sell_order(symbol, position_size, params)
-                if order.get('status') != 'closed' or order.get('average') is None:
-                    logging.error(
-                        f"Order not closed for {symbol}. Order details: {order}")
-                    return
-                entry_price = order.get('average', None)
-                if entry_price is None:
-                    entry_price = await fetch_average_price(exchange, symbol)
-                if entry_price is not None:
-                    trade = {
-                        'symbol': symbol,
-                        'action': 'sell',
-                        'amount': position_size,
-                        'price': entry_price,
-                        'timestamp': current_time
-                    }
-                    await log_trade(trade)
-                    logging.info(
-                        f"Opened short position for {symbol} at price {entry_price}")
-            except Exception as e:
-                logging.error(f"Error opening short position for {symbol}: {e}")
-        async with lock:
-            last_trade_time[symbol] = current_time
+                logging.warning("Could not confirm trailing stop for %s (entry %s): %s",
+                                symbol, order.get('id'), e)
+        if order.get('status') != 'closed' and not (order.get('filled') or 0) > 0:
+            logging.error("Entry fill not confirmed for %s (order %s)", symbol, order.get('id'))
+            return
+        if order.get('average') is None:
+            logging.error("Entry fill price unavailable for %s (order %s)", symbol, order.get('id'))
+            return
+        await log_trade({
+            'symbol': symbol,
+            'action': action,
+            'amount': order.get('filled') or position_size,
+            'price': order['average'],
+            'timestamp': current_time,
+        })
+        logging.info("Entry filled for %s: %s at %s", symbol, action, order['average'])
     except Exception as e:
         logging.error(f"Error managing position for {symbol}: {e}")
-
-async def fetch_average_price(exchange, symbol):
-    try:
-        ticker = await exchange.fetch_ticker(symbol)
-        average_price = ticker.get('average', None)
-        if average_price is not None and isinstance(average_price, (int, float)):
-            return average_price
-        last_price = ticker.get('last', None)
-        return last_price if isinstance(last_price, (int, float)) else None
-    except Exception as e:
-        logging.error(f"Error fetching average price for {symbol}: {e}")
-        return None

@@ -25,3 +25,14 @@ def load_exit_percentages():
         return value
 
     return read_percentage('BYBIT_STOP_LOSS_PCT'), read_percentage('BYBIT_TAKE_PROFIT_PCT')
+
+
+def load_trailing_stop_percentage():
+    name = 'BYBIT_TRAILING_STOP_PCT'
+    try:
+        value = Decimal(getenv(name, '').strip() or '0')
+    except InvalidOperation:
+        raise ValueError(f"{name} must be a number from 0 to less than 100") from None
+    if not value.is_finite() or not 0 <= value < 100:
+        raise ValueError(f"{name} must be a number from 0 to less than 100")
+    return value

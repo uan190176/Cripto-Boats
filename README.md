@@ -127,6 +127,12 @@ Set both `BYBIT_STOP_LOSS_PCT` and `BYBIT_TAKE_PROFIT_PCT` in the bot process en
 
 The bot attaches both exits to each new market entry in the same [Bybit order request](https://bybit-exchange.github.io/docs/v5/order/create-order). For a long, the stop is below the reference price and the target is above it. For a short, the levels are reversed. Both use `LastPrice` as the trigger and close the full position with a market order. The percentages are applied to the last price retrieved before entry. Market execution and price rounding can change the distance from the average fill price. If the rounded levels fail to bracket the reference price, the bot skips the entry. Existing positions are left alone.
 
+### Configure the trailing stop
+
+Set `BYBIT_TRAILING_STOP_PCT` to a percentage greater than 0 and less than 100, such as `1.5`. Use `0` or leave it unset to disable trailing for new entries. This setting does not cancel a trailing stop already on Bybit.
+
+Once Bybit confirms that the entry filled and the position is open, the bot converts the percentage of the average fill price to a fixed price distance and sends it to [Bybit's Set Trading Stop endpoint](https://bybit-exchange.github.io/docs/v5/position/trading-stop). The trailing stop starts without a separate activation threshold. The request only sets the trailing stop. The fixed TP and SL are attached to the original entry, so they are submitted even if the trailing stop cannot be confirmed. Check the bot log for confirmation or an error.
+
 ### Prerequisites
 - Python 3.8+
 - GPU recommended for faster model training
