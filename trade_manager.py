@@ -4,6 +4,7 @@ import logging
 import math
 import time
 from decimal import Decimal
+from pathlib import Path
 import aiofiles
 from ccxt import NetworkError, OrderNotFound
 from fetcher import get_data_async
@@ -52,9 +53,9 @@ async def calculate_position_size(exchange,
         logging.error(f"Error calculating position size for {symbol}: {e}")
         return None
 
-async def log_trade(trade):
+async def log_trade(trade, runtime_dir=Path('.')):
     try:
-        async with aiofiles.open('trades_log.json', 'a') as f:
+        async with aiofiles.open(runtime_dir / 'trades_log.json', 'a') as f:
             await f.write(json.dumps(trade) + '\n')
     except Exception as e:
         logging.error(f"Error logging trade: {e}")
@@ -155,7 +156,8 @@ async def set_trailing_stop(exchange, symbol, signal, order, percentage):
 
 
 async def manage_position(exchange, symbol, signal, usdt_balance, min_amounts,
-                          *, stop_loss_pct, take_profit_pct, trailing_stop_pct=0):
+                          *, stop_loss_pct, take_profit_pct, trailing_stop_pct=0,
+                          runtime_dir=Path('.')):
     if signal not in (Signal.BUY, Signal.SELL):
         return
     TRADE_COOLDOWN = 60
@@ -224,7 +226,7 @@ async def manage_position(exchange, symbol, signal, usdt_balance, min_amounts,
             'amount': order.get('filled') or position_size,
             'price': order['average'],
             'timestamp': current_time,
-        })
+        }, runtime_dir)
         logging.info("Entry filled for %s: %s at %s", symbol, action, order['average'])
     except Exception as e:
         logging.error(f"Error managing position for {symbol}: {e}")

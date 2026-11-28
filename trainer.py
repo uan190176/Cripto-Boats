@@ -2,6 +2,7 @@ import asyncio
 import numpy as np
 import joblib
 import logging
+from pathlib import Path
 from sklearn.preprocessing import StandardScaler
 from sklearn.utils import class_weight
 from sklearn.model_selection import train_test_split
@@ -14,7 +15,7 @@ from models import LSTMHyperModel
 import tensorflow as tf
 from fetcher import get_data_async
 
-async def train_lstm_model(exchange, symbols):
+async def train_lstm_model(exchange, symbols, runtime_dir=Path('.')):
     X_list = []
     y_list = []
     for symbol in symbols:
@@ -51,7 +52,7 @@ async def train_lstm_model(exchange, symbols):
                          objective='val_accuracy',
                          max_trials=7,
                          executions_per_trial=2,
-                         directory='lstm_tuning',
+                         directory=str(runtime_dir / 'lstm_tuning'),
                          project_name='trading_bot')
     tuner.search(X_train,
                  y_train,
@@ -64,14 +65,14 @@ async def train_lstm_model(exchange, symbols):
                                                       restore_best_weights=True)
                  ])
     best_model = tuner.get_best_models(num_models=1)[0]
-    best_model.save('lstm_trading_model.h5')
+    best_model.save(runtime_dir / 'lstm_trading_model.h5')
     scaler = StandardScaler()
     scaler.fit(X_train.reshape(-1, X_train.shape[2]))
-    joblib.dump(scaler, 'lstm_scaler.pkl')
+    joblib.dump(scaler, runtime_dir / 'lstm_scaler.pkl')
     logging.info("LSTM model trained and saved")
     return best_model, scaler
 
-def train_rf_sync(X, y):
+def train_rf_sync(X, y, runtime_dir=Path('.')):
     smote = SMOTE(random_state=42)
     X_res, y_res = smote.fit_resample(X, y)
     scaler = StandardScaler()
@@ -86,15 +87,15 @@ def train_rf_sync(X, y):
     accuracy = accuracy_score(y_val_split, y_pred)
     logging.info(f"Random Forest Validation Accuracy: {accuracy:.2f}")
     logging.debug(classification_report(y_val_split, y_pred))
-    joblib.dump(rf, 'random_forest_model.pkl')
-    joblib.dump(scaler, 'random_forest_scaler.pkl')
+    joblib.dump(rf, runtime_dir / 'random_forest_model.pkl')
+    joblib.dump(scaler, runtime_dir / 'random_forest_scaler.pkl')
     logging.info("Random Forest model trained and saved")
     return rf, scaler
 
-async def train_random_forest_model(X_train, y_train):
-    return await asyncio.to_thread(train_rf_sync, X_train, y_train)
+async def train_random_forest_model(X_train, y_train, runtime_dir=Path('.')):
+    return await asyncio.to_thread(train_rf_sync, X_train, y_train, runtime_dir)
 
-async def train_random_forest_model_wrapper(top_symbols, exchange, lstm_scaler):
+async def train_random_forest_model_wrapper(top_symbols, exchange, lstm_scaler, runtime_dir=Path('.')):
     X_combined = []
     y_combined = []
     for symbol in top_symbols:
@@ -117,7 +118,7 @@ async def train_random_forest_model_wrapper(top_symbols, exchange, lstm_scaler):
         X_train_rf, X_val_rf, y_train_rf, y_val_rf = train_test_split(
             X_all, y_all, test_size=0.2, random_state=42)
         rf_model, rf_scaler = await train_random_forest_model(
-            X_train_rf, y_train_rf)
+            X_train_rf, y_train_rf, runtime_dir)
         return rf_model, rf_scaler
     logging.error("Failed to collect data for Random Forest training")
     return None, None

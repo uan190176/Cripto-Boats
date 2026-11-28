@@ -9,6 +9,7 @@ keys/
 config-private.json
 
 .venv/
+.bybit-testnet/
 __pycache__/
 *.log
 trades_log.json

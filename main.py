@@ -3,8 +3,11 @@ import sys
 import asyncio
 import ccxt.async_support as ccxt_async
 import logging
-from config import exchange_config, load_exit_percentages, load_trailing_stop_percentage
-from logging_config import *
+from pathlib import Path
+from shutil import copyfile
+from urllib.parse import urlsplit
+from config import load_exchange_config, load_exit_percentages, load_trailing_stop_percentage
+from logging_config import configure_logging
 from fetcher import fetch_markets, get_top_symbols, fetch_min_amounts, get_data_async
 from model_loader import load_lstm_model_func, load_random_forest_model_func
 from trainer import train_lstm_model, train_random_forest_model_wrapper
@@ -14,20 +17,42 @@ from trade_manager import get_real_balance, manage_position
 if sys.platform.startswith('win'):
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
-async def main(dry_run=False, symbol=None):
-    config = dict(exchange_config)
-    if dry_run:
-        config.pop('apiKey', None)
-        config.pop('secret', None)
-    else:
-        try:
+def prepare_runtime(testnet):
+    runtime_dir = Path.cwd()
+    if testnet:
+        runtime_dir /= '.bybit-testnet'
+        runtime_dir.mkdir(exist_ok=True)
+        models = ('lstm_trading_model.h5', 'lstm_scaler.pkl')
+        source_dir = Path(__file__).resolve().parent
+        if all((source_dir / name).is_file() for name in models) and not any(
+                (runtime_dir / name).exists() for name in models):
+            for name in models:
+                copyfile(source_dir / name, runtime_dir / name)
+    return runtime_dir
+
+
+async def main(dry_run=False, symbol=None, *, testnet=False):
+    try:
+        config = load_exchange_config(testnet=testnet, dry_run=dry_run)
+        if not dry_run:
             stop_loss_pct, take_profit_pct = load_exit_percentages()
             trailing_stop_pct = load_trailing_stop_percentage()
-        except ValueError as e:
-            logging.error("Cannot start trading: %s", e)
-            return 1
+        runtime_dir = prepare_runtime(testnet)
+        configure_logging(runtime_dir)
+    except (ValueError, OSError) as e:
+        logging.error("Cannot start bot: %s", e)
+        return 1
     async_exchange = ccxt_async.bybit(config)
     try:
+        if testnet:
+            async_exchange.set_sandbox_mode(True)
+            api_urls = async_exchange.urls['api']
+            if not api_urls or any(
+                    urlsplit(async_exchange.implode_hostname(url)).hostname != 'api-testnet.bybit.com'
+                    for url in api_urls.values()):
+                raise RuntimeError("CCXT did not switch all Bybit API endpoints to Testnet")
+        logging.info("Bybit %s mode (%s)", 'Testnet' if testnet else 'Mainnet',
+                     'public data only' if dry_run else 'trading')
         markets = await fetch_markets(async_exchange)
         excluded_symbols = ['UNFIUSDT', 'TIAUSDT']
         all_symbols = [
@@ -44,17 +69,17 @@ async def main(dry_run=False, symbol=None):
             raise RuntimeError("No eligible Bybit markets found")
         if not dry_run:
             min_amounts = await fetch_min_amounts(async_exchange, top_symbols, markets)
-        lstm_model, lstm_scaler = await asyncio.to_thread(load_lstm_model_func)
-        rf_model, rf_scaler = await asyncio.to_thread(load_random_forest_model_func)
+        lstm_model, lstm_scaler = await asyncio.to_thread(load_lstm_model_func, runtime_dir)
+        rf_model, rf_scaler = await asyncio.to_thread(load_random_forest_model_func, runtime_dir)
         if lstm_model is None or lstm_scaler is None:
-            lstm_model, lstm_scaler = await train_lstm_model(async_exchange, top_symbols)
+            lstm_model, lstm_scaler = await train_lstm_model(async_exchange, top_symbols, runtime_dir)
             if lstm_model is None or lstm_scaler is None:
                 raise RuntimeError("Failed to load or train LSTM")
             # A new LSTM scaler changes the features consumed by Random Forest.
             rf_model = None
         if rf_model is None or rf_scaler is None:
             rf_model, rf_scaler = await train_random_forest_model_wrapper(
-                top_symbols, async_exchange, lstm_scaler
+                top_symbols, async_exchange, lstm_scaler, runtime_dir
             )
             if rf_model is None or rf_scaler is None:
                 raise RuntimeError("Failed to load or train Random Forest")
@@ -83,7 +108,8 @@ async def main(dry_run=False, symbol=None):
                                                           usdt_balance, min_amounts,
                                                           stop_loss_pct=stop_loss_pct,
                                                           take_profit_pct=take_profit_pct,
-                                                          trailing_stop_pct=trailing_stop_pct)
+                                                          trailing_stop_pct=trailing_stop_pct,
+                                                          runtime_dir=runtime_dir)
                                 else:
                                     logging.info("Skipping %s: models disagree", symbol)
                     except Exception as e:
@@ -106,8 +132,9 @@ async def main(dry_run=False, symbol=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument('--dry-run', action='store_true', help='Run one scan using public data only')
-    parser.add_argument('--symbol', help='Scan only this CCXT symbol in dry-run mode')
+    parser.add_argument('--testnet', action='store_true', help='Use Bybit Testnet instead of Mainnet')
+    parser.add_argument('--symbol', help='Scan only this CCXT symbol in dry-run or Testnet mode')
     args = parser.parse_args()
-    if args.symbol and not args.dry_run:
-        parser.error('--symbol requires --dry-run')
-    sys.exit(asyncio.run(main(dry_run=args.dry_run, symbol=args.symbol)))
+    if args.symbol and not (args.dry_run or args.testnet):
+        parser.error('--symbol requires --dry-run or --testnet')
+    sys.exit(asyncio.run(main(dry_run=args.dry_run, symbol=args.symbol, testnet=args.testnet)))

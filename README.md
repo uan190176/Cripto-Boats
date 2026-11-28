@@ -133,6 +133,25 @@ Set `BYBIT_TRAILING_STOP_PCT` to a percentage greater than 0 and less than 100, 
 
 Once Bybit confirms that the entry filled and the position is open, the bot converts the percentage of the average fill price to a fixed price distance and sends it to [Bybit's Set Trading Stop endpoint](https://bybit-exchange.github.io/docs/v5/position/trading-stop). The trailing stop starts without a separate activation threshold. The request only sets the trailing stop. The fixed TP and SL are attached to the original entry, so they are submitted even if the trailing stop cannot be confirmed. Check the bot log for confirmation or an error.
 
+### Verify orders on Bybit Testnet
+
+First check Testnet market data and signals without credentials or orders:
+
+```bash
+python main.py --testnet --dry-run --symbol BTC/USDT:USDT
+```
+
+For an order test, create trading API credentials on [Bybit Testnet](https://testnet.bybit.com/) and fund that account with test USDT. Set `BYBIT_TESTNET_API_KEY` and `BYBIT_TESTNET_API_SECRET` in the bot process environment. Credentials from Mainnet and Bybit Demo Trading belong to other environments. Set both exit percentages and a positive trailing percentage to exercise all three protections. Example test settings:
+
+```bash
+BYBIT_STOP_LOSS_PCT=1.5 BYBIT_TAKE_PROFIT_PCT=3 BYBIT_TRAILING_STOP_PCT=1.5 \
+  python main.py --testnet --symbol BTC/USDT:USDT
+```
+
+This command loops on one market. Wait for an agreed model signal and an entry fill, then check the position on the Testnet site for the two fixed exits and the trailing stop. The test balance must allow the bot's usual 0.3% order budget to meet the contract minimum. To observe each exit trigger, use a separate test position for each exit, since an exit can close the full position. Stop the bot if you want to prevent further entries while checking a position. Stopping the process leaves exchange orders and positions in place.
+
+Testnet uses `api-testnet.bybit.com` and keeps models, logs and trade records under `.bybit-testnet/` in the working directory. The first run may train a Testnet Random Forest. Without `--testnet`, the client uses the usual Mainnet environment. [Bybit API environments](https://bybit-exchange.github.io/docs/v5/guide#authentication)
+
 ### Prerequisites
 - Python 3.8+
 - GPU recommended for faster model training

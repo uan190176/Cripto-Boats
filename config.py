@@ -14,6 +14,19 @@ exchange_config = {
 }
 
 
+def load_exchange_config(*, testnet=False, dry_run=False):
+    config = dict(exchange_config)
+    if dry_run:
+        config.pop('apiKey', None)
+        config.pop('secret', None)
+    elif testnet:
+        config['apiKey'] = getenv('BYBIT_TESTNET_API_KEY', '').strip()
+        config['secret'] = getenv('BYBIT_TESTNET_API_SECRET', '').strip()
+        if not config['apiKey'] or not config['secret']:
+            raise ValueError("Set BYBIT_TESTNET_API_KEY and BYBIT_TESTNET_API_SECRET for Testnet trading")
+    return config
+
+
 def load_exit_percentages():
     def read_percentage(name):
         try:
