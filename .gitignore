@@ -1,0 +1,16 @@
+.env
+.env.*
+.secrets/
+keys/
+*.key
+*.pem
+*.p12
+*.pfx
+config-private.json
+
+.venv/
+__pycache__/
+*.log
+trades_log.json
+random_forest_model.pkl
+lstm_tuning/

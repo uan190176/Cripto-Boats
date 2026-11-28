@@ -1,9 +1,8 @@
-API_KEY = "IiF****55m735****G"
-API_SECRET = "nV****hR65TTKh71L****6dZWyU7YjWxdXlb"
+from os import getenv
 
 exchange_config = {
-    'apiKey': API_KEY,
-    'secret': API_SECRET,
+    'apiKey': getenv('BYBIT_API_KEY', ''),
+    'secret': getenv('BYBIT_API_SECRET', ''),
     'enableRateLimit': True,
     'options': {
         'defaultType': 'future',

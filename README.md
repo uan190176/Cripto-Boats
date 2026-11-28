@@ -140,12 +140,7 @@ cd CryptoBoat
 pip install numpy pandas tensorflow scikit-learn ta ccxt matplotlib
 ```
 
-3. **Configure Exchange:**
-Update `main.py` with your Bybit API credentials:
-```python
-API_KEY = "your_api_key"    # From Bybit dashboard
-API_SECRET = "your_api_secret"
-```
+3. **Configure the exchange for trading mode.** Set `BYBIT_API_KEY` and `BYBIT_API_SECRET` in the environment of the bot process. The bot does not read `.env` files directly. The dry run needs neither variable.
 
 4. **Configure Risk Parameters:**
 In `main.py`, adjust trading parameters:
