@@ -30,6 +30,7 @@ FILTERED = 'large-confidence'
 ATR_FILTERED = 'large-atr'
 COMBINED = 'large-confidence-atr'
 VOLUME_FILTERED = 'large-volume'
+ATR_VOLUME_FILTERED = 'large-atr-volume'
 CONFIDENCE_GRID = (0., .35, .40, .45, .50, .55, .60, .65, .70)
 ATR_PCT_GRID = (0., .15, .20, .25, .30, .35, .40, .50, .60, .75, 1.)
 VOLUME_LOOKBACK = 20
@@ -196,15 +197,16 @@ def confidence_signals(lstm, forest, thresholds):
     return np.where(allowed, left, HOLD)
 
 
-def select_validation_filter(prices, funding, period, variants):
+def select_validation_filter(prices, funding, period, variants, *, include_baseline=True):
     unfiltered = None
     candidates = []
     for threshold, predictions in variants:
         curve, trades = simulate(prices, funding, pack_signals(period, predictions), BASE_SLIPPAGE)
         report = metrics(curve, trades)
-        if unfiltered is None:
+        is_baseline = unfiltered is None
+        if is_baseline:
             unfiltered = report
-        if report['trade_count'] >= MIN_VALIDATION_TRADES:
+        if report['trade_count'] >= MIN_VALIDATION_TRADES and (include_baseline or not is_baseline):
             rank = (report['pnl'], -report['drawdown_usdt'], report['trade_count'])
             candidates.append((rank, threshold, report))
     if not candidates:
@@ -242,6 +244,18 @@ def select_minimum_threshold(prices, funding, period, predictions, values, grid)
     variants = ((minimum, minimum_signals(predictions, values, minimum)) for minimum in grid)
     threshold, report, unfiltered, eligible = select_validation_filter(prices, funding, period, variants)
     return dict(threshold=threshold, filtered=report, unfiltered=unfiltered, eligible_thresholds=eligible)
+
+
+def select_atr_volume_thresholds(prices, funding, period, predictions, atr_pct, volume_ratio, atr_baseline):
+    def variants():
+        yield (atr_baseline, 0.), minimum_signals(predictions, atr_pct, atr_baseline)
+        for atr_minimum, volume_minimum in product(ATR_PCT_GRID[1:], VOLUME_RATIO_GRID[1:]):
+            atr_filtered = minimum_signals(predictions, atr_pct, atr_minimum)
+            yield (atr_minimum, volume_minimum), minimum_signals(atr_filtered, volume_ratio, volume_minimum)
+
+    thresholds, report, atr_only, eligible = select_validation_filter(
+        prices, funding, period, variants(), include_baseline=False)
+    return dict(thresholds=thresholds, filtered=report, atr_only=atr_only, eligible_pairs=eligible)
 
 
 def score_signals(output, mode, period, predictions, prices, funding):
@@ -358,13 +372,23 @@ def run_fold(cache, index):
                 print(case, 'validation-selected minimum ATR (%)', minimum, flush=True)
                 score_signals(output, case, periods[2], minimum_signals(test_predictions, atr_test_pct, minimum),
                               prices, funding)
+            val_volume_ratio = np.concatenate(validation_volume)
+            test_volume_ratio = np.concatenate(test_volume)
             output['volume'] = select_minimum_threshold(
                 validation_prices, funding, validation_period, unfiltered_val,
-                np.concatenate(validation_volume), VOLUME_RATIO_GRID)
+                val_volume_ratio, VOLUME_RATIO_GRID)
             minimum = output['volume']['threshold']
             print('Validation-selected minimum volume ratio', minimum, flush=True)
-            volume_filtered = minimum_signals(predictions, np.concatenate(test_volume), minimum)
+            volume_filtered = minimum_signals(predictions, test_volume_ratio, minimum)
             score_signals(output, VOLUME_FILTERED, periods[2], volume_filtered, prices, funding)
+            output['atr_volume'] = select_atr_volume_thresholds(
+                validation_prices, funding, validation_period, unfiltered_val, atr_val_pct, val_volume_ratio,
+                output['atr'][ATR_FILTERED]['threshold_pct'])
+            atr_minimum, volume_minimum = output['atr_volume']['thresholds']
+            print('Validation-selected minimums [ATR (%), volume ratio]', atr_minimum, volume_minimum, flush=True)
+            atr_filtered = minimum_signals(predictions, atr_test_pct, atr_minimum)
+            combined = minimum_signals(atr_filtered, test_volume_ratio, volume_minimum)
+            score_signals(output, ATR_VOLUME_FILTERED, periods[2], combined, prices, funding)
     (cache / f'fold-{index}.json').write_text(json.dumps(output), encoding='utf-8')
 
 
@@ -381,10 +405,11 @@ def merge_folds(cache):
             pnl += curve[-1]
         output[key] = metrics(np.concatenate(pieces), trades)
         print(key, output[key], flush=True)
-    base_cases = [mode for mode, _ in MODEL_VARIANTS] + [FILTERED, ATR_FILTERED, COMBINED, VOLUME_FILTERED]
+    base_cases = [mode for mode, _ in MODEL_VARIANTS] + [
+        FILTERED, ATR_FILTERED, COMBINED, VOLUME_FILTERED, ATR_VOLUME_FILTERED]
     for part in parts:
         output['folds'].append({k: part[k] for k in (
-            'date', 'n_signals', 'signals', 'models', 'balanced_alpha', 'confidence', 'atr', 'volume')} |
+            'date', 'n_signals', 'signals', 'models', 'balanced_alpha', 'confidence', 'atr', 'volume', 'atr_volume')} |
                                {key: metrics(np.array(part['curves'][key]), part['trades'][key])
                                 for key in (f'{mode}-2' for mode in base_cases)})
     (cache / 'summary.json').write_text(json.dumps(output, indent=2), encoding='utf-8')
