@@ -3,9 +3,10 @@ import json
 import logging
 import math
 import time
+from decimal import Decimal
 import aiofiles
 from fetcher import get_data_async
-from predictor import predict_signal_ensemble
+from predictor import Signal
 
 last_trade_time = {}
 lock = asyncio.Lock()
@@ -74,8 +75,31 @@ async def has_open_position(exchange, symbol):
             return True
     return False
 
+def attached_exit_params(exchange, symbol, signal, price, stop_loss_pct, take_profit_pct):
+    reference = Decimal(str(price))
+    direction = 1 if signal == Signal.BUY else -1
+    stop = reference * (1 - direction * stop_loss_pct / 100)
+    target = reference * (1 + direction * take_profit_pct / 100)
+    stop_price = exchange.price_to_precision(symbol, str(stop))
+    target_price = exchange.price_to_precision(symbol, str(target))
+    lower, upper = sorted((Decimal(stop_price), Decimal(target_price)))
+    if not 0 < lower < reference < upper:
+        raise ValueError("TP/SL prices do not bracket the reference price after market rounding")
+    return {
+        'stopLoss': {'triggerPrice': stop_price},
+        'takeProfit': {'triggerPrice': target_price},
+        'tpslMode': 'Full',
+        'slOrderType': 'Market',
+        'tpOrderType': 'Market',
+        'slTriggerBy': 'LastPrice',
+        'tpTriggerBy': 'LastPrice',
+    }
+
+
 async def manage_position(exchange, symbol, signal, usdt_balance, min_amounts,
-                         lstm_model, lstm_scaler, rf_model, rf_scaler):
+                          *, stop_loss_pct, take_profit_pct):
+    if signal not in (Signal.BUY, Signal.SELL):
+        return
     TRADE_COOLDOWN = 60
     current_time = time.time()
     async with lock:
@@ -90,19 +114,20 @@ async def manage_position(exchange, symbol, signal, usdt_balance, min_amounts,
                                                        min_amount=0.1 if min_amount is None else min_amount)
         if position_size is None:
             return
+        df = await get_data_async(exchange, symbol, timeframe='15m', limit=100)
+        if df is None:
+            return
         ticker = await exchange.fetch_ticker(symbol)
         price = ticker.get('last', None)
-        if price is None or not isinstance(price, (int, float)):
-            logging.error(f"Current price for {symbol} is missing")
+        if not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0:
+            logging.error("Invalid reference price for %s", symbol)
             return
         if usdt_balance < (position_size * price):
             logging.warning(
                 f"Insufficient USDT balance for {symbol}. Required: {position_size * price}, Available: {usdt_balance}"
             )
             return
-        df = await get_data_async(exchange, symbol, timeframe='15m', limit=100)
-        if df is None:
-            return
+        params = attached_exit_params(exchange, symbol, signal, price, stop_loss_pct, take_profit_pct)
         try:
             if await has_open_position(exchange, symbol):
                 logging.info("Skipping %s: an open position already exists", symbol)
@@ -111,9 +136,9 @@ async def manage_position(exchange, symbol, signal, usdt_balance, min_amounts,
             logging.warning("Skipping %s: could not verify open positions: %s", symbol, e)
             return
         signal_pred = signal
-        if signal_pred == 1:
+        if signal_pred == Signal.BUY:
             try:
-                order = await exchange.create_market_buy_order(symbol, position_size)
+                order = await exchange.create_market_buy_order(symbol, position_size, params)
                 if order.get('status') != 'closed' or order.get('average') is None:
                     logging.error(
                         f"Order not closed for {symbol}. Order details: {order}")
@@ -134,9 +159,9 @@ async def manage_position(exchange, symbol, signal, usdt_balance, min_amounts,
                         f"Opened long position for {symbol} at price {entry_price}")
             except Exception as e:
                 logging.error(f"Error opening long position for {symbol}: {e}")
-        elif signal_pred == 0:
+        elif signal_pred == Signal.SELL:
             try:
-                order = await exchange.create_market_sell_order(symbol, position_size)
+                order = await exchange.create_market_sell_order(symbol, position_size, params)
                 if order.get('status') != 'closed' or order.get('average') is None:
                     logging.error(
                         f"Order not closed for {symbol}. Order details: {order}")

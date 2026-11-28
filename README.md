@@ -121,6 +121,12 @@ When the Random Forest model or scaler is missing, the bot trains and saves the 
 
 Running `python main.py` without `--dry-run` selects the trading mode.
 
+### Configure stop loss and take profit
+
+Set both `BYBIT_STOP_LOSS_PCT` and `BYBIT_TAKE_PROFIT_PCT` in the bot process environment for trading mode. Each accepts a decimal percentage strictly between 0 and 100, with a decimal point and no `%` sign. For example, `1.5` means 1.5%. Trading mode exits if either value is missing or invalid. The dry run needs neither setting.
+
+The bot attaches both exits to each new market entry in the same [Bybit order request](https://bybit-exchange.github.io/docs/v5/order/create-order). For a long, the stop is below the reference price and the target is above it. For a short, the levels are reversed. Both use `LastPrice` as the trigger and close the full position with a market order. The percentages are applied to the last price retrieved before entry. Market execution and price rounding can change the distance from the average fill price. If the rounded levels fail to bracket the reference price, the bot skips the entry. Existing positions are left alone.
+
 ### Prerequisites
 - Python 3.8+
 - GPU recommended for faster model training
