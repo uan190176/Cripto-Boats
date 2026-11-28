@@ -57,8 +57,10 @@ async def log_trade(trade, runtime_dir=Path('.')):
     try:
         async with aiofiles.open(runtime_dir / 'trades_log.json', 'a') as f:
             await f.write(json.dumps(trade) + '\n')
+        return True
     except Exception as e:
         logging.error(f"Error logging trade: {e}")
+        return False
 
 async def has_open_position(exchange, symbol):
     positions = await exchange.fetch_positions([symbol])

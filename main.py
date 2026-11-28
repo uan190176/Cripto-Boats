@@ -8,6 +8,7 @@ from shutil import copyfile
 from urllib.parse import urlsplit
 from config import load_exchange_config, load_exit_percentages, load_trailing_stop_percentage
 from logging_config import configure_logging
+from exit_journal import reconcile_closed_positions
 from fetcher import fetch_markets, get_top_symbols, fetch_min_amounts, get_data_async
 from model_loader import load_lstm_model_func, load_random_forest_model_func
 from trainer import train_lstm_model, train_random_forest_model_wrapper
@@ -94,6 +95,7 @@ async def main(dry_run=False, symbol=None, *, testnet=False, demo=False):
         async def trade_signals():
             while True:
                 if not dry_run:
+                    await reconcile_closed_positions(async_exchange, runtime_dir)
                     usdt_balance = await get_real_balance(async_exchange)
                     if usdt_balance is None:
                         logging.warning("Failed to get USDT balance. Retrying in 5 seconds.")

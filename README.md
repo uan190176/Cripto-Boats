@@ -251,6 +251,8 @@ python main.py
 - Check `trading_bot_derivatives.log` for detailed operation logs
 - Review trade history in `trades_log.json`
 
+During trading, the bot checks Bybit history for exits from positions whose entry order IDs are in the journal. An exit record includes the reason (`stop_loss`, `take_profit`, `trailing_stop`, `manual` or `unknown`), the execution price and closed amount, and Bybit's reported closed PnL in USDT. Partial closes are recorded per completed exit order. Use `position_closed` to tell whether the entire tracked position has closed. Older entry records without an order ID are skipped. Demo and Testnet use their own journals.
+
 3. Configure Risk Parameters:
 - Adjust position sizes in `calculate_position_size()`
 - Modify the order budget percentage (default: 0.3%)
